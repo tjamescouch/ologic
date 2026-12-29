@@ -1,5 +1,9 @@
 # ologic
 
+[![Waveforms of an Ising annealer simulated across 4,096 lanes, with the share of lanes that reached the ground state](viewer/hero.png)](https://tjamescouch.github.io/ologic/)
+
+**[Open it in your browser](https://tjamescouch.github.io/ologic/)**
+
 Zero-backend GPGPU Verilog & gate-level digital logic simulator and phosphor waveform analyzer in the browser — compiling synthesizable RTL and `sel2rtl` designs into levelized bit-parallel WebGPU WGSL compute kernels across up to 65,536 simultaneous stimulus/fault lanes.
 
 ## Run it
