@@ -1,0 +1,74 @@
+# Reference
+
+## What ologic simulates
+
+Synthesizable Verilog-2005 with one clock. Each cycle runs in this order: the inputs change, the logic settles, every signal is sampled, the rising-edge registers update, the logic settles again, and the falling-edge registers update. The value shown for cycle `t` is the one sampled just before the rising edge. In a VCD file, cycle `t` starts at `t` × 10 ns.
+
+- **2-state** has only 0 and 1, and registers without an initial value start at 0. Where Verilog would give `x` or `z` (reading outside a vector, dividing by 0, a bus nobody drives), 2-state has no right answer, so check such a design in 4-state.
+- **4-state** follows Icarus Verilog 13.0, including `x` from unset registers, `z` on undriven nets and contention.
+
+These are refused, with the line number: a second clock, a clock made by logic or by a register, `#` delays (a delay inside a nonblocking assignment is ignored with a warning), incomplete sensitivity lists, an asynchronous reset to a value that is not constant, `=` and `<=` mixed on one variable, `specify`, user-defined primitives, `defparam`, `real` and `$readmemh`. An `` `include `` needs its file: the command line finds it next to the design, and the page cannot. A combinational loop is refused with a `CombinationalLoopError` that lists the signals in it.
+
+### Where it can differ from Icarus
+
+- An expression with an unsized number is worked out at the width it is assigned to when that is narrower. Only `x` bits can differ.
+- An index is cut to a signed 32-bit number.
+- `always @*` in Icarus waits for an event. ologic models the usual cases. It can differ for latches fed by wires, asynchronous resets or initial values, for blocks that read their own variable before writing it, and for blocks that read nothing (ologic warns about these).
+
+## Stimulus
+
+Comments in the source say what drives each input. Without one, an input whose name looks like a reset is held active for 2 cycles and every other input is random.
+
+```verilog
+// @clock clk
+// @stim start pulse 1
+// @stim mode  list 0 1 2'bzz
+```
+
+| Kind | What the input gets |
+| --- | --- |
+| `random [every K]` | new random bits every cycle, or every K cycles |
+| `rare N` | each bit is 1 about once in 2^N cycles |
+| `seed` | random bits that differ by lane and never change |
+| `lane [shift]` | the lane number, shifted right |
+| `const V` | one value |
+| `pulse N`, `pulse_n N` | active for N cycles, then inactive; `pulse_n` is active low |
+| `count [every K]` | a counter |
+| `list V…`, `loop V…` | the values in turn, then the last one held, or from the start again |
+| `data` | words the caller supplies, from JavaScript only |
+
+Random bits are a hash of the seed, lane, cycle and bit, so any lane can be replayed alone and gives the same bits on any backend.
+
+## Assertions and faults
+
+A 1-bit signal named `assert_…` fails in a lane when it is 0. In 4-state, `x` does not fail it.
+
+A fault campaign holds one signal bit at 0 or 1 in each lane, with the same stimulus in every lane. Each 32-bit word holds 31 faults and one fault-free lane to compare with. A fault is detected when a top-level output differs from the fault-free lane and both values are known. One run holds up to 63,488 faults.
+
+Fault coverage, divergence and ensemble statistics watch the top-level outputs, up to 512 bits of them.
+
+## The page
+
+- Click a signal in the tree to pin it. Arrow keys walk the tree.
+- Click the waveform to place cursor A, and Shift-click for cursor B. Arrow keys move a focused cursor.
+- An edit keeps pins, zoom and cursors. If the edit is refused, the last good waveform stays, dimmed.
+- **Share** puts the design and settings in the address, after `#`, so they are not sent to a server.
+- The selected lane is replayed on the CPU first, so its waveform appears at once. When the GPU driver takes longer than a quarter of a second to build the shader, small runs also show the CPU's result until WebGPU is ready. The badge at the bottom says which backend you are looking at.
+
+## JavaScript
+
+```js
+import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runParallelSimulation } from './viewer/sim.mjs';
+
+const netlist = compileVerilogToNetlist(source, 'top', { states: 2 });
+const { code, manifest } = emitWGSLSimulator(netlist, { states: 2 });
+const sim = compileSimulator(netlist, { states: 2 });
+const run = await runParallelSimulation(sim, { lanes: 65536, seed: 1 }, 100);
+run.text('count', 5, 20);        // signal, lane, cycle
+```
+
+`runParallelSimulation` uses WebGPU and falls back to the CPU; `run.backend` says which it used and `run.fallback` why. `backend: 'cpu'` or `'webgpu'` in the second argument forces one. Traces are kept for the lanes in `traceGroup` and `traceGroups`, in groups of 32.
+
+`viewer/vcd.mjs` has `writeVcd` and `readVcd`.
+
+GEPS counts one gate in one lane for one cycle as one evaluation.

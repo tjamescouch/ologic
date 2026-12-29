@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>ologic: WebGPU against the CPU</title>
+<script type="module">
+// Runs each job on WebGPU and on the CPU fallback, and compares every word either of them produced.
+import { compileVerilogToNetlist, compileSimulator, runOnCpu, runOnGpu, gpuDevice } from '../viewer/sim.mjs';
+const post = b => fetch('/', { method: 'POST', body: JSON.stringify(b) });
+try {
+  const jobs = await (await fetch('/jobs')).json(), device = await gpuDevice(), out = { adapter: device ? device.adapterInfoText || 'unnamed' : null, results: {} };
+  if (device) for (const j of jobs) {
+    try {
+      const sim = compileSimulator(compileVerilogToNetlist(j.source, j.top, { states: j.states, files: j.files, stimulus: j.stimulus, params: j.params }), { states: j.states, faults: j.faults, keep: j.keep, stimulus: j.stimulus }), batch = { ...j.batch, data: j.batch.data && Uint32Array.from(j.batch.data) };
+      const g = await runOnGpu(sim, batch, j.cycles, device), c = runOnCpu(sim, batch, j.cycles), r = { words: 0, different: 0, first: null };
+      for (const part of ['trace', 'stats', 'flags', 'state']) { if (g[part].length !== c[part].length) throw new Error(`${part}: ${g[part].length} words against ${c[part].length}`); for (let i = 0; i < g[part].length; i++) { r.words++; if (g[part][i] >>> 0 !== c[part][i] >>> 0) { r.different++; r.first ??= `${part}[${i}]: WebGPU ${(g[part][i] >>> 0).toString(16)}, CPU ${(c[part][i] >>> 0).toString(16)}`; } } }
+      out.results[j.name] = { ...r, gates: sim.program.gates, compileMs: g.compileMs, gpuMs: g.telemetry.ms, cpuMs: c.telemetry.ms, gpuGeps: g.telemetry.geps, cpuGeps: c.telemetry.geps, dispatches: g.dispatches };
+    } catch (e) { out.results[j.name] = { error: e.message }; }
+  }
+  await post(out);
+} catch (e) { await post({ error: e.stack || String(e) }); }
+</script>

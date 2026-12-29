@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0a0a0a">
+<title>ologic — bit-parallel Verilog simulator and logic analyzer</title>
+<meta name="description" content="Compiles synthesizable Verilog in the browser to a WebGPU compute shader that runs up to 65,536 stimulus, seed or stuck-at-fault lanes at once, and shows any of them on a logic analyzer.">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0a0a0a;color:#e5e5e5;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;overflow:hidden}
+#app{display:grid;grid-template-rows:40px 34px minmax(0,1fr) 24px;height:100vh;height:100dvh}
+header,.bar{display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #1f1f22;overflow-x:auto;scrollbar-width:none;white-space:nowrap}
+h1{font-weight:700;letter-spacing:1.8px;color:#fff;font-size:12.5px;margin:0}h1 span{color:#777;font-weight:400}
+h2{font-size:10.5px;letter-spacing:.8px;color:#96969d;font-weight:500;margin:0}
+select,button,input{background:#101011;color:#d4d4d8;border:1px solid #2e2e32;padding:3px 8px;font:inherit;border-radius:2px;white-space:nowrap}
+select,button{cursor:pointer}select:hover,button:hover,input:hover{border-color:#8a8a90;color:#fff}input{width:68px}input[aria-invalid=true]{border-color:#fff;border-style:dashed}
+button[aria-selected=true],button[aria-pressed=true]{border-color:#fff;color:#fff;background:#1b1b1d}button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid #fff;outline-offset:1px}
+.seg{display:flex}.seg button{border-radius:0;margin-left:-1px}.seg button[aria-pressed=true]{z-index:1;position:relative}
+.push{margin-left:auto}label{color:#96969d;font-size:11px;display:flex;align-items:center;gap:5px}.quiet{color:#96969d;font-size:11px}.quiet b{color:#fff;font-weight:600}
+main{display:grid;grid-template-columns:minmax(300px,30vw) 204px minmax(0,1fr);min-height:0}
+main>section{min-height:0;min-width:0;border-right:1px solid #1f1f22;display:grid}main>section:last-child{border:0}
+#left{grid-template-rows:30px minmax(0,1fr) auto}#side{grid-template-rows:30px minmax(0,1fr)}#right{grid-template-rows:30px minmax(0,1fr) auto}
+#editor{position:relative;overflow:hidden;display:grid;grid-template-columns:44px minmax(0,1fr)}#editor[hidden],#wgsl[hidden]{display:none}
+#gutter{overflow:hidden;color:#5d5d63;text-align:right;padding:9px 8px 9px 0;white-space:pre;font-size:11.5px;line-height:18px;user-select:none}#gutter b{color:#000;background:#fff;font-weight:700;padding:0 2px}
+#rtl{width:100%;height:100%;background:#0a0a0a;color:#e5e5e5;border:0;resize:none;padding:9px 8px;font-size:11.5px;line-height:18px;tab-size:2;white-space:pre;overflow:auto}#rtl:focus-visible,#wgsl:focus-visible{outline-offset:-2px;outline-width:1px}
+#wgsl{margin:0;overflow:auto;padding:9px 13px;font-size:11px;line-height:16px;color:#c4c4ca;white-space:pre}
+#notes{border-top:1px solid #1f1f22;padding:7px 12px;max-height:24vh;overflow:auto;color:#b4b4bb;font-size:11px}#notes p{margin:0 0 4px;text-wrap:pretty;overflow-wrap:anywhere}
+#banner{color:#fff;border-left:3px solid #fff;padding:4px 0 4px 9px;margin:1px 0 7px;overflow-wrap:anywhere}#banner[hidden]{display:none}#banner button{margin-left:6px;padding:0 6px}
+#tree{overflow:auto;padding:6px 0;font-size:11.5px}#tree [role=treeitem]{outline-offset:-2px}#tree .row{display:flex;align-items:center;gap:6px;padding:1px 10px;cursor:pointer;color:#96969d;white-space:nowrap}#tree .row:hover{background:#151517;color:#fff}#tree [data-module]>.row{color:#e5e5e5}#tree [aria-checked=true]>.row{color:#fff}#tree .dot{width:7px;height:7px;border:1px solid #6a6a70;flex:none}#tree [aria-checked=true]>.row .dot{background:#fff;border-color:#fff}#tree small{color:#77777d;margin-left:auto;padding-left:8px}
+#wave{position:relative;overflow-y:auto;overflow-x:hidden;display:grid;grid-template-columns:216px minmax(0,1fr);align-items:start}
+#names{padding-top:20px;border-right:1px solid #1f1f22;min-height:100%}#names .row{display:flex;gap:8px;align-items:flex-start;padding:5px 9px 0 11px;border-bottom:1px solid #131315;overflow:hidden;white-space:nowrap;line-height:15px}#names .row>span{overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left;flex:0 1 auto}#names .row output{margin-left:auto;color:#fff;flex:0 0 auto;max-width:112px;overflow:hidden;text-overflow:ellipsis}#names .row:focus-visible{outline-offset:-2px}
+#scope{position:sticky;top:0;width:100%;height:100%;display:block;cursor:crosshair;touch-action:none}#empty{position:absolute;inset:60px 20px auto 240px;color:#96969d}
+#lower{border-top:1px solid #1f1f22;height:34vh;display:grid;grid-template-rows:30px minmax(0,1fr);min-height:0}#lower[data-mode=single]{height:auto;max-height:22vh}
+#panes{display:grid;grid-template:minmax(0,1fr)/216px minmax(0,1fr);min-height:0;overflow:hidden}#figures{padding:9px 11px;border-right:1px solid #1f1f22;overflow:auto;color:#96969d;font-size:11px}#figures strong{display:block;color:#fff;font-size:22px;font-weight:600;line-height:1.25}#figures p{margin:0 0 8px;text-wrap:pretty}#figures button{padding:0 6px;margin:0 4px 4px 0}
+#plot{width:100%;height:100%;display:block}#faults{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr) 330px;min-height:0;min-width:0}#faults[hidden],#plot[hidden]{display:none}
+#cells{overflow:auto;padding:9px}#matrix{display:block;image-rendering:pixelated;cursor:pointer}#list{overflow:auto;border-left:1px solid #1f1f22}
+table{border-collapse:collapse;font-size:11px;width:100%}th,td{padding:2px 9px;text-align:left;white-space:nowrap;border-bottom:1px solid #18181a}thead th{color:#96969d;font-weight:500;position:sticky;top:0;background:#0a0a0a}tbody tr{cursor:pointer}tbody tr:hover,tr[aria-selected=true]{background:#1b1b1d;color:#fff}td:first-child{max-width:160px;overflow:hidden;text-overflow:ellipsis}
+footer{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:0 12px;border-top:1px solid #1f1f22;color:#96969d;font-size:10.5px;white-space:nowrap;overflow:hidden}#badge{color:#fff;border:1px solid #4a4a50;padding:0 6px;border-radius:2px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#wave,#lower,#wgsl{transition:opacity .1s}.stale-wave #wave,.stale-run #lower,.stale-wave #wgsl{opacity:.35;transition-delay:.2s}
+.drop{outline:2px dashed #fff;outline-offset:-6px}
+@media (max-width:1000px){html,body{overflow:auto}#app{height:auto;min-height:100dvh;grid-template-rows:40px 34px auto 24px}main{grid-template-columns:minmax(0,1fr)}main>section{border-right:0;border-bottom:1px solid #1f1f22}#left{height:44vh}#side{height:26vh}#right{height:90vh}#names,#panes{font-size:11px}#wave,#panes{grid-template-columns:132px minmax(0,1fr)}#names .row output{max-width:60px}#faults{grid-template-columns:minmax(0,1fr)}#list{display:none}#empty{left:150px}}
+</style>
+<div id="app">
+  <header>
+    <h1>O<span>/</span>LOGIC</h1>
+    <select id="preset" aria-label="Preset design"></select>
+    <div class="seg" id="modes" role="group" aria-label="Simulation mode"><button data-mode="single">SINGLE TRACE</button><button data-mode="ensemble">ENSEMBLE</button><button data-mode="fault">FAULT COVERAGE</button></div>
+    <button id="share" title="Copy a link that holds this design and its settings">SHARE</button>
+    <button id="import" title="Open a .vcd waveform or a .v design; you can also drop one on the page">OPEN FILE</button><input id="file" type="file" accept=".vcd,.v,.sv,.txt" hidden>
+    <button id="export" title="Download the lane on screen as a VCD file">EXPORT VCD</button>
+    <span id="speed" class="quiet push"></span>
+  </header>
+  <div class="bar" role="group" aria-label="Settings">
+    <label>BACKEND <select id="backend"><option value="auto">WebGPU</option><option value="cpu">CPU</option></select></label>
+    <label>VALUES <select id="states"><option value="2">2-state 0/1</option><option value="4">4-state 0/1/X/Z</option></select></label>
+    <label id="lanesbox">LANES <input id="lanes" inputmode="numeric" aria-describedby="hint"></label>
+    <label>CYCLES <input id="cycles" inputmode="numeric" aria-describedby="hint"></label>
+    <label>SEED <input id="seed" inputmode="numeric" aria-describedby="hint"></label>
+    <span id="hint" class="quiet" role="alert"></span>
+    <label class="push">LANE # <input id="lane" inputmode="numeric" aria-describedby="hint"></label><button id="prev" aria-label="Previous lane">◀</button><button id="next" aria-label="Next lane">▶</button>
+  </div>
+  <main>
+    <section id="left" aria-label="Design">
+      <div class="bar"><div class="seg" role="tablist" aria-label="Source view"><button role="tab" id="tabrtl" aria-controls="editor" aria-selected="true">RTL</button><button role="tab" id="tabwgsl" aria-controls="wgsl" aria-selected="false">WGSL</button></div><span id="compiled" class="quiet push"></span></div>
+      <div id="editor" role="tabpanel" aria-labelledby="tabrtl"><div id="gutter" aria-hidden="true"></div><textarea id="rtl" aria-label="Verilog source" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea></div>
+      <pre id="wgsl" role="tabpanel" aria-labelledby="tabwgsl" tabindex="0" hidden></pre>
+      <div id="notes"><div id="banner" role="alert" hidden></div><div id="facts"></div></div>
+    </section>
+    <section id="side" aria-label="Signals"><div class="bar"><h2>SIGNALS</h2><button id="unpin" class="push" title="Show the usual signals again">RESET</button></div><div id="tree" role="tree" aria-label="Signal hierarchy" aria-multiselectable="true"></div></section>
+    <section id="right" aria-label="Waveforms">
+      <div class="bar"><span id="cursorA" data-cursor="A" class="quiet" role="slider" tabindex="0" aria-label="Cursor A"></span><span id="cursorB" data-cursor="B" class="quiet" role="slider" tabindex="0" aria-label="Cursor B"></span><span id="delta" class="quiet"></span><span id="viewing" class="quiet"></span>
+        <select id="radix" class="push" aria-label="Number format"><option value="hex">hex</option><option value="dec">decimal</option><option value="signed">signed</option><option value="bin">binary</option></select>
+        <button id="band" title="What the band under each output shows"></button><div class="seg"><button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button><button id="fit">FIT</button></div></div>
+      <div id="wave"><div id="names" role="list" aria-label="Signals on screen"></div><canvas id="scope" tabindex="0" role="img" aria-label="Logic analyzer"></canvas><div id="empty" hidden></div></div>
+      <div id="lower"><div class="bar"><h2 id="lowertitle"></h2><label id="curvebox">CURVE <select id="curve"></select></label><label id="showbox">SHOW <select id="show"><option value="missed">not detected</option><option value="detected">detected</option><option value="all">all faults</option></select></label></div>
+        <div id="panes"><div id="figures"></div><canvas id="plot" role="img" aria-label="Ensemble curve"></canvas><div id="faults" hidden><div id="cells"><canvas id="matrix" role="img" aria-label="Fault matrix"></canvas></div><div id="list"></div></div></div></div>
+    </section>
+  </main>
+  <footer><span id="status">starting</span><span id="badge">…</span></footer>
+  <div id="live" class="sr" aria-live="polite"></div>
+</div>
+<script type="module" src="app.mjs"></script>
+</html>

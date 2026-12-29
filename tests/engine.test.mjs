@@ -1,0 +1,62 @@
+// The parts that need no other simulator: refusals, levels, lanes, kernels, VCD files and the command line.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runOnCpu, runParallelSimulation, faultReport, faultOfLane, laneOfFault } from '../viewer/sim.mjs';
+import { readVcd, writeVcd, valueAt } from '../viewer/vcd.mjs';
+import { LEAF } from '../viewer/gates.mjs';
+import { PRESETS } from '../viewer/presets.mjs';
+import { ROOT } from './chrome.mjs';
+import { design } from './fuzz.mjs';
+
+const source = f => readFileSync(`${ROOT}/viewer/presets/${f}`, 'utf8'), sim = (s, states = 2, o = {}) => compileSimulator(compileVerilogToNetlist(s, undefined, { states }), { states, ...o }), refuses = (s, name, line, words) => assert.throws(() => compileVerilogToNetlist(s), e => { assert.equal(e.name, name, e.message); assert.equal(e.line, line, e.message); for (const w of words) assert.ok(e.message.includes(w), `"${e.message}" should mention ${w}`); return true; });
+
+test('combinational loops are refused with their signals', () => {
+  refuses('module t(input a, output y);\n wire p, q;\n assign p = q & a;\n assign q = ~p;\n assign y = q;\nendmodule', 'CombinationalLoopError', 2, ['q -> p -> q']);
+  assert.doesNotThrow(() => compileVerilogToNetlist('module t(input a, output [2:0] y); wire [2:0] c; assign c[0] = a; assign c[1] = ~c[0]; assign c[2] = c[1] ^ a; assign y = c; endmodule'), 'a ripple through one vector is not a loop');
+});
+test('mistakes and unsupported constructs name their line', () => {
+  refuses('module t(input a, output y);\n assign y = a +;\nendmodule', 'VerilogSyntaxError', 2, [';']); refuses('module t(output y);\n\n assign y = nope;\nendmodule', 'VerilogSyntaxError', 3, ['nope']);
+  refuses('module t(input clk, output reg q);\n always @(posedge clk)\n  q = #5 1;\nendmodule', 'UnsupportedConstructError', 3, ['#']); refuses('module t(input clk, input d, output reg q);\n reg c2;\n always @(posedge clk) c2 <= ~c2;\n always @(posedge c2) q <= d;\nendmodule', 'UnsupportedConstructError', 4, ['clock']);
+  refuses('module t(input a);\n real r;\nendmodule', 'UnsupportedConstructError', 2, ['real']);
+});
+test('every node lies above everything it reads', () => {
+  for (const f of ['alu.v', 'fifo.v', 'wallace_mac.v']) for (const states of [2, 4]) { const n = compileVerilogToNetlist(source(f), undefined, { states }), g = n.graph, at = new Map(); n.levels.forEach((ns, l) => ns.forEach(k => at.set(k, l))); const look = k => { while (k > 1 && !at.has(k) && g.op[k] !== LEAF) k = g.a[k]; return at.has(k) ? at.get(k) : -1; }; let seen = 0; n.levels.forEach((ns, l) => ns.forEach(k => { for (const q of [g.a[k], g.b[k], g.c[k]].slice(0, g.op[k] === 5 ? 3 : 2)) if (q !== undefined && q > 1) { assert.ok(look(q) < l || at.get(q) === undefined && look(q) < l); seen++; } })); assert.ok(seen > 100); assert.equal(n.levels.length, n.depth); }
+});
+test('a lane gives the same bits whatever its neighbours do', () => {
+  for (const seed of [3, 8, 21]) for (const states of [2, 4]) {
+    const s = sim(design(seed, { unknown: states === 4 }), states), all = runOnCpu(s, { lanes: 2080, seed, traceGroups: 65 }, 12);
+    for (const lane of [0, 31, 32, 1000, 2079]) { const alone = runOnCpu(s, { lanes: 65536, seed, onlyGroup: lane >> 5 }, 12); for (const q of all.signals) for (let t = 0; t < 12; t++) assert.equal(alone.text(q, lane, t), all.text(q, lane, t), `${q.path}, lane ${lane}`); }
+  }
+  // The same stimulus in one lane, different stimulus in the other 31.
+  const s = sim('module t(input clk, input [7:0] a, output reg [7:0] y);\n// @stim a data\ninitial y = 0; always @(posedge clk) y <= y * 8\'d5 + a; endmodule', 2), bits = s.program.plan.bits.length, T = 20, data = fill => Uint32Array.from({ length: T * 2 * bits }, (_, i) => ((fill(i) & ~(1 << 13)) | (Math.imul(i, 0x9E3779B1) & 1 << 13))), a = runOnCpu(s, { lanes: 32, data: data(i => Math.imul(i, 77777)) }, T), b = runOnCpu(s, { lanes: 32, data: data(i => ~Math.imul(i, 1234567)) }, T); let others = 0;
+  for (let t = 0; t < T; t++) { assert.equal(a.text('y', 13, t), b.text('y', 13, t)); if (a.text('y', 12, t) !== b.text('y', 12, t)) others++; } assert.ok(others > 5);
+});
+test('statistics and assertions count what the lanes hold', () => {
+  const r = runOnCpu(sim(source('fifo.v')), { lanes: 100, seed: 4, traceGroups: 4 }, 30); for (const t of [0, 9, 29]) { const { ones } = r.statistic('count', t), want = [0, 0, 0, 0]; for (let l = 0; l < 100; l++) r.bits('count', l, t).forEach((b, i) => { want[i] += b; }); assert.deepEqual(ones, want); } for (const c of r.channels) assert.deepEqual(c.lanes(), []);
+  const bad = runOnCpu(sim('module t(input clk, input [2:0] a, output assert_small); assign assert_small = a != 7; endmodule'), { lanes: 64, seed: 9, traceGroups: 2 }, 20), first = bad.firstEvents(); for (let l = 0; l < 64; l++) { let when; for (let t = 0; t < 20 && when === undefined; t++) if (bad.text('assert_small', l, t) === '0') when = t; assert.equal(first.get(l), when); assert.equal(bad.channels[0].lanes().includes(l), when !== undefined); }
+});
+test('the ground state the annealer looks for is the true one', () => {
+  const s = source('ising.v'), J = n => BigInt(`0x${new RegExp(`\\b${n} = 36'h([0-9a-f]+)`).exec(s)[1]}`), jr = J('JR'), jd = J('JD'), N = 6, S = 64, one = (v, i) => Number(v >> BigInt(i) & 1n), row = Array.from({ length: N }, (_, r) => Array.from({ length: S }, (_, p) => { let n = 0; for (let q = 0; q < N; q++) n += 1 ^ (p >> q & 1) ^ (p >> (q + 1) % N & 1) ^ one(jr, r * N + q); return n; })), pop = v => v.toString(2).replace(/0/g, '').length; let M = null;
+  for (let r = 0; r < N; r++) { const d = Number(jd >> BigInt(r * N) & 63n), T = row[r].map((n, p) => Array.from({ length: S }, (_, q) => n + N - pop(p ^ q ^ d))); M = M ? M.map(a => T[0].map((_, q) => { let b = 0; for (let k = 0; k < S; k++) b = Math.max(b, a[k] + T[k][q]); return b; })) : T; }
+  assert.equal(Math.max(...M.map((a, i) => a[i])), Number(/GROUND = (\d+)/.exec(s)[1])); const r = runOnCpu(sim(s), { lanes: 4096, seed: 1 }, 120), at = t => r.statistic('at_ground', t).ones[0]; assert.equal(at(2), 0); assert.ok(at(119) > 2000 && at(119) > at(60), `${at(119)} of 4096 reached it`); assert.equal(r.channels[0].lanes().length, 0);
+});
+test('a fault campaign finds all but the fault that hides the verdict', () => {
+  const s = sim(source('lfsr_crc.v'), 2, { faults: true }), f = faultReport(s, runOnCpu(s, {}, 72)); assert.deepEqual(f.rows.filter(r => r.status !== 'detected').map(r => `${r.name}/${r.stuck}`), ['fail/0']); assert.equal(f.omitted, 0); for (const l of [1, 31, 33, 65535]) assert.equal(laneOfFault(faultOfLane(l)), l); assert.equal(faultOfLane(64), -1);
+});
+test('kernels hold no branch in their logic, and layouts match', () => {
+  const k = emitWGSLSimulator(compileVerilogToNetlist(source('alu.v')), { states: 4 }), levels = k.code.slice(k.code.indexOf('// level 0'), k.code.indexOf('// sample')); assert.doesNotMatch(levels, /\b(if|switch|for|while)\b/); assert.equal((k.code.match(/\/\/ level \d+/g) || []).length, k.manifest.depth); assert.equal(k.manifest.lanesPerWord, 32); assert.equal(k.manifest.states, 4);
+});
+// A shared CI runner is several times slower than a desktop, so the figure itself is only held to outside CI.
+test('a preset recompiles to WGSL in under 50 ms', t => {
+  for (const p of PRESETS) { let s = source(p.file); if (p.edit) s = p.edit(s); let best = Infinity; for (let i = 0; i < 6; i++) { const at = performance.now(); emitWGSLSimulator(compileVerilogToNetlist(`${s}\n// ${i}`, undefined, { states: p.states }), { states: p.states, faults: p.mode === 'fault' }); best = Math.min(best, performance.now() - at); } t.diagnostic(`${p.name}: ${best.toFixed(1)} ms`); assert.ok(best < (process.env.CI ? 200 : 50), `${p.name} took ${best.toFixed(1)} ms`); }
+});
+test('without a GPU a run falls back and says so', async () => { const s = sim(source('fifo.v')), r = await runParallelSimulation(s, { lanes: 64 }, 20); assert.equal(r.backend, 'CPU'); assert.match(r.fallback, /WebGPU/); await assert.rejects(runParallelSimulation(s, { lanes: 64, backend: 'webgpu' }, 20)); await assert.rejects(runParallelSimulation(s, { lanes: 65537 }, 20), RangeError); });
+test('a VCD file reads back as it was written', () => {
+  const r = runOnCpu(sim(source('tristate_bus.v'), 4), { lanes: 40, seed: 2, traceGroup: 1 }, 30), text = writeVcd({ top: 'tristate_bus', signals: r.signals, cycles: 30, text: (s, t) => r.text(s, 35, t) }), v = readVcd(text); assert.equal(v.signals.length, r.signals.length); for (const s of r.signals) if (!s.clock) { const q = v.signals.find(n => n.path === `tristate_bus.${s.path}`); for (let t = 0; t < 30; t++) assert.equal(valueAt(q, t * 10 + 1), r.text(s, 35, t), s.path); }
+  assert.throws(() => readVcd('hello'), /VCD line 1/); assert.throws(() => readVcd('$scope module t $end $var wire 1 ! a $end'), /ends before/);
+});
+test('the command line', () => {
+  const go = (...a) => spawnSync(process.execPath, [`${ROOT}/src/ologic.mjs`, ...a], { encoding: 'utf8' }), f = `${ROOT}/viewer/presets/fifo.v`; assert.match(go('run', f, '--lanes', '64').stdout, /ok {3}assert_order/); assert.match(go('wgsl', f).stdout, /@compute @workgroup_size\(64\)/); const bad = go('run', 'none.v'); assert.equal(bad.status, 1); assert.match(bad.stderr, /none\.v/); const a = go('run', `${ROOT}/examples/sel2rtl/annealer.v`, '--param', 'N=6', '--cycles', '10'); assert.equal(a.status, 0, a.stderr);
+});

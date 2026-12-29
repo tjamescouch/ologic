@@ -1,0 +1,31 @@
+// Bit-for-bit against Icarus Verilog: every signal, every cycle.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { compare, icarus, hasIcarus } from './icarus.mjs';
+import { LANGUAGE, PRESETS, SEL2RTL } from './designs.mjs';
+import { compileVerilogToNetlist, compileSimulator, runOnCpu, faultReport, laneOfFault } from '../viewer/sim.mjs';
+
+const need = { skip: hasIcarus ? false : 'iverilog is not installed' }, same = (r, some = 1) => { assert.deepEqual(r.differences, []); assert.ok(r.compared >= some, `only ${r.compared} bits were compared`); };
+test('CI has the oracle', () => assert.ok(hasIcarus || !process.env.CI, 'iverilog is missing, so nothing would be compared'));
+test('the suite holds at least 25 designs', () => assert.ok(LANGUAGE.length + PRESETS.length + SEL2RTL.length >= 25));
+for (const d of [...LANGUAGE, ...PRESETS, ...SEL2RTL]) for (const states of d.states || [2, 4]) test(`${d.name}, ${states}-state`, need, t => {
+  const r = compare(d.source, { ...d, states }); same(r, 100); if (d.expect) assert.ok(d.expect(r), 'the design did not finish its work'); if (r.missing) t.diagnostic(`${r.missing} nets are not in Icarus's dump`);
+});
+
+test('a single wrong bit is found and named', need, () => {
+  const { source } = LANGUAGE.find(d => d.name === 'state machine'), r = compare(source, { states: 4, lanes: [3], cycles: 20, simulate: (sim, batch, cycles) => { const q = runOnCpu(sim, batch, cycles); q.trace[Math.floor(q.trace.length / 2)] ^= 8; return q; } });
+  assert.ok(r.differences.length > 0); assert.match(r.differences[0], /^module t, signal \S+, cycle \d+, lane 3: ologic [01xz]+, iverilog [01xz]+$/);
+});
+
+test('stuck-at faults behave as the same faults built into the circuit', need, () => {
+  // Every named net passes through (raw & ~C) | S, so Icarus gets a fault by parameter and ologic by mask.
+  const nets = ['p', 'q', 'sum0', 'sum1', 'co', 'st0', 'st1', 'out'], raw = { p: 'a ^ b', q: 'a & b', sum0: 'p ^ st0', sum1: 'q ^ st1 ^ (p & st0)', co: 'q | (p & st0)', st0: 'r0', st1: 'r1', out: 'st1 ^ co' };
+  const source = `module t #(parameter [7:0] S = 0, C = 0)(input clk, rst, a, b, output out, output [1:0] st); reg r0, r1; ${nets.filter(n => n !== 'out').map(n => `wire ${n};`).join(' ')} ${nets.map((n, i) => `assign ${n} = ((${raw[n]}) & ~C[${i}]) | S[${i}];`).join(' ')} assign st = {st1, st0}; always @(posedge clk) if (rst) begin r0 <= 0; r1 <= 0; end else begin r0 <= sum0; r1 <= sum1; end endmodule`;
+  const cycles = 24, sim = compileSimulator(compileVerilogToNetlist(source, 't', { states: 4 }), { states: 4, faults: true }), run = runOnCpu(sim, { seed: 5, traceGroups: 9 }, cycles), rows = faultReport(sim, run).rows, plain = compileSimulator(compileVerilogToNetlist(source, 't', { states: 4 }), { states: 4 }), look = params => icarus(source, plain, { lanes: [0], cycles, seed: 5, params })[0], good = look({}); let checked = 0;
+  for (const [i, n] of nets.entries()) for (const v of [0, 1]) {
+    const row = rows.find(r => r.name === n && r.stuck === v); if (!row) continue; const bad = look({ S: v ? 1 << i : 0, C: v ? 0 : 1 << i }); let hit = null; assert.equal(row.lane, laneOfFault(row.fault));
+    for (let t = 0; t < cycles; t++) { for (const s of ['out', 'st']) { const x = bad.get(s, t), g = good.get(s, t); assert.equal(run.text(s, row.lane, t), x, `${n}/${v}, ${s}, cycle ${t}`); if (hit === null && [...x].some((c, j) => /[01]/.test(c) && /[01]/.test(g[j]) && c !== g[j])) hit = t; } }
+    assert.equal(row.status === 'detected' ? row.cycle : null, hit, `${n} stuck at ${v}`); checked++;
+  }
+  assert.ok(checked >= 14, `only ${checked} faults had a site`);
+});
