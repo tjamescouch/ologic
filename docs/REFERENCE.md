@@ -7,7 +7,7 @@ Synthesizable Verilog-2005 with one clock. Each cycle runs in this order: the in
 - **2-state** has only 0 and 1, and registers without an initial value start at 0. Where Verilog would give `x` or `z` (reading outside a vector, dividing by 0, a bus nobody drives), 2-state has no right answer, so check such a design in 4-state.
 - **4-state** follows Icarus Verilog 13.0, including `x` from unset registers, `z` on undriven nets and contention.
 
-These are refused, with the line number: a second clock, a clock made by logic or by a register, `#` delays (a delay inside a nonblocking assignment is ignored with a warning), incomplete sensitivity lists, an asynchronous reset to a value that is not constant, `=` and `<=` mixed on one variable, `specify`, user-defined primitives, `defparam`, `real` and `$readmemh`. An `` `include `` needs its file: the command line finds it next to the design, and the page cannot. A combinational loop is refused with a `CombinationalLoopError` that lists the signals in it.
+These are refused, with the line number: a second clock, a clock made by logic or by a register, `#` delays (a delay inside a nonblocking assignment is ignored with a warning), incomplete sensitivity lists, an asynchronous reset to a value that is not constant, `=` and `<=` mixed on one variable, `specify`, user-defined primitives, `defparam`, `real` and `$readmemh`. An `` `include `` needs its file: the command line looks next to the design, and on the page you open it with the design or after it. An error inside an included file names the file and gives the line of the `` `include ``. A combinational loop is refused with a `CombinationalLoopError` that lists the signals in it.
 
 ### Where it can differ from Icarus
 
@@ -52,7 +52,8 @@ Fault coverage, divergence and ensemble statistics watch the top-level outputs, 
 - Click a signal in the tree to pin it. Arrow keys walk the tree.
 - Click the waveform to place cursor A, and Shift-click for cursor B. Arrow keys move a focused cursor.
 - An edit keeps pins, zoom and cursors. If the edit is refused, the last good waveform stays, dimmed.
-- **Share** puts the design and settings in the address, after `#`, so they are not sent to a server.
+- **Open file** takes a VCD waveform, or a design together with the files it includes. You can also drop them on the page.
+- **Share** puts the design, its included files and the settings in the address, after `#`, so they are not sent to a server.
 - The selected lane is replayed on the CPU first, so its waveform appears at once. When the GPU driver takes longer than a quarter of a second to build the shader, small runs also show the CPU's result until WebGPU is ready. The badge at the bottom says which backend you are looking at.
 
 ## JavaScript

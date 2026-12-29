@@ -1,11 +1,12 @@
 // The page: keeps what the user chose, asks the worker for results, and draws them.
 import { PRESETS, presetSource } from './presets.mjs';
 import { readRun, laneOfFault } from './sim.mjs';
+import { included, includes } from './parse.mjs';
 import { readVcd, writeVcd } from './vcd.mjs';
 import { draw, curve, valueOf, format } from './scope.mjs';
 
 const $ = id => document.getElementById(id), HEAD = 20, el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }, num = n => n.toLocaleString('en-US'), clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const S = { preset: null, source: '', mode: 'single', backend: 'auto', states: 4, lanes: 1024, cycles: 64, seed: 1, lane: 0, pins: null, open: new Set(['']), radix: 'hex', divergence: false, curve: null, cursors: { A: null, B: null }, view: { t0: 0, t1: 64 }, fitted: true };
+const S = { preset: null, source: '', files: {}, mode: 'single', backend: 'auto', states: 4, lanes: 1024, cycles: 64, seed: 1, lane: 0, pins: null, open: new Set(['']), radix: 'hex', divergence: false, curve: null, cursors: { A: null, B: null }, view: { t0: 0, t1: 64 }, fitted: true };
 const LIMITS = { lanes: [1, 65536], cycles: [1, 16384], seed: [0, 4294967295], lane: [0, 65535] };
 let worker = null, id = 0, busy = false, design = null, trace = null, run = null, fault = null, file = null, items = [], changes = new Map(), bands = new Map(), sent = 0, dirty = false;
 
@@ -13,8 +14,9 @@ let worker = null, id = 0, busy = false, design = null, trace = null, run = null
 function start() { worker = new Worker(new URL('worker.mjs', import.meta.url), { type: 'module' }); worker.onmessage = ({ data }) => { if (data.id === id) receive[data.type](data); }; worker.onerror = e => { e.preventDefault(); receive.refused({ error: { name: 'Error', message: e.message || 'the simulation worker stopped', line: 0 } }); worker.terminate(); worker = null; }; }
 function submit() {
   id++; if (busy === 'cpu') { worker?.terminate(); worker = null; } if (!worker) start();    // a long CPU run cannot be interrupted, only dropped
-  busy = true; file = null; sent = performance.now(); document.body.classList.add('stale-wave', 'stale-run'); status('compiling');
-  worker.postMessage({ type: 'job', id, source: S.source, mode: S.mode, states: S.states, lanes: S.lanes, cycles: S.cycles, seed: S.seed, lane: S.lane, backend: S.backend }); link();
+  const viewed = file; busy = true; file = null; sent = performance.now(); if (trace) { if (viewed) { items = signals(design.meta); scale(); } build(); paint(); }    // what stays on screen meanwhile is the last run, under its own names
+  document.body.classList.add('stale-wave', 'stale-run'); status('compiling');
+  worker.postMessage({ type: 'job', id, source: S.source, files: used(), mode: S.mode, states: S.states, lanes: S.lanes, cycles: S.cycles, seed: S.seed, lane: S.lane, backend: S.backend }); link();
 }
 const status = t => { $('status').textContent = t; document.body.dataset.state = busy ? 'busy' : 'idle'; };
 const receive = {
@@ -24,16 +26,16 @@ const receive = {
   },
   compiled(m) {
     $('banner').hidden = true; mark(0); design = m; S.lane = m.lane; $('lane').value = m.lane; $('wgsl').textContent = m.wgsl; const text = m.ms ? `${m.ms.toFixed(1)} ms` : 'cached'; $('compiled').replaceChildren('Verilog → WGSL ', el('b', { textContent: text }));
-    const f = $('facts'); f.replaceChildren(el('p', { textContent: `${m.top}: ${num(m.meta.gates)} gates in ${m.depth} levels, ${num(m.stateWords)} state words, ${num(m.wgsl.split('\n').length)} lines of WGSL` }), ...m.warnings.map(w => { const p = el('p', { textContent: `line ${w.line}: ${w.message}` }); return p; }), el('p', { className: 'quiet', textContent: `Inputs: ${m.stimulus.map(s => `${s.name} ${s.text}${s.auto ? ' (default)' : ''}`).join(' · ')}` }));
+    const f = $('facts'); f.replaceChildren(el('p', { textContent: `${m.top}: ${num(m.meta.gates)} gates in ${m.depth} levels, ${num(m.stateWords)} state words, ${num(m.wgsl.split('\n').length)} lines of WGSL` }), ...m.warnings.map(w => { const p = el('p', { textContent: `line ${w.line}: ${w.message}` }); return p; }), el('p', { className: 'quiet', textContent: `Inputs: ${m.stimulus.map(s => `${s.name} ${s.text}${s.auto ? ' (default)' : ''}`).join(' · ')}` }), ...(Object.keys(used()).length ? [el('p', { className: 'quiet', textContent: `Includes: ${Object.keys(used()).join(' · ')}` })] : []));
     items = signals(m.meta); build(); status('replaying the lane');
   },
   trace(m) { trace = readRun(design.meta, m.run); trace.lane = S.lane = m.lane; changes = new Map(); document.body.dataset.lane = m.lane; document.body.classList.remove('stale-wave'); scale(); $('lane').value = m.lane; if (!busy) status(idle()); else document.body.dataset.first = (performance.now() - sent).toFixed(1); paint(); },
-  stage(m) { if (/CPU/.test(m.text)) busy = 'cpu'; status(m.text); },
+  stage(m) { if (m.text === 'running on the CPU') busy = 'cpu'; status(m.text); },
   done(m) {
     busy = !!m.early; run = readRun(design.meta, m.run); run.mode = S.mode; run.note = m.note; run.pipelineMs = m.pipelineMs; fault = m.fault; bands = new Map(); document.body.classList.remove('stale-run'); const gpu = run.backend === 'WebGPU', t = run.telemetry;
     $('badge').textContent = m.early ? 'CPU 32-BIT SWAR, SHADER BUILDING' : gpu ? `WEBGPU ${m.adapter}`.trim() : S.backend === 'cpu' ? 'CPU 32-BIT SWAR' : 'CPU 32-BIT SWAR FALLBACK'; $('badge').title = m.note || '';
     $('speed').replaceChildren(el('b', { textContent: `${t.geps >= 10 ? t.geps.toFixed(0) : t.geps.toFixed(2)} GEPS` }), ` · ${num(t.evaluations)} gate evaluations in ${t.ms.toFixed(1)} ms${gpu && m.pipelineMs > 1 ? ` · shader build ${m.pipelineMs.toFixed(0)} ms` : ''}`); $('speed').title = 'Gate evaluations per second, in billions, counted per lane';
-    status(m.early ? 'shown from the CPU; building the GPU pipeline' : idle()); lower(); paint(); if (!m.early) $('live').textContent = `${run.backend} finished. ${$('figures').innerText.replace(/\s+/g, ' ').slice(0, 160)}`;
+    status(m.early ? `shown from the CPU; building the GPU pipeline${m.big}` : idle()); lower(); paint(); if (!m.early) $('live').textContent = `${run.backend} finished. ${$('figures').innerText.replace(/\s+/g, ' ').slice(0, 160)}`;
   },
 };
 const idle = () => `ready · ${{ single: 'one lane', ensemble: `${num(S.lanes)} lanes`, fault: `${num(fault?.total || 0)} faults` }[S.mode]} × ${num(S.cycles)} cycles${run?.note ? ` · ${run.note}, so the CPU ran it` : ''}`;
@@ -160,21 +162,30 @@ const failed = e => receive.refused({ error: { name: 'Error', message: e.message
 const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 const pack = async s => { const b = await pipe(new TextEncoder().encode(s), new CompressionStream('deflate-raw')); let t = ''; for (const c of b) t += String.fromCharCode(c); return btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
 const unpack = async s => new TextDecoder().decode(await pipe(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)), new DecompressionStream('deflate-raw')));
+/** The opened files that the design includes, directly or through each other. */
+function used(source = S.source, files = S.files, found = {}) { for (const n of includes(source)) { const f = included(files, n); if (f !== null && !Object.hasOwn(found, f)) { found[f] = files[f]; used(files[f], files, found); } } return found; }
 let linking = 0;
-async function link() { const n = ++linking, packed = await pack(S.source); if (n !== linking) return; const q = new URLSearchParams({ rtl: packed, mode: S.mode, states: S.states, lanes: S.lanes, cycles: S.cycles, seed: S.seed, lane: S.lane }); if (S.backend !== 'auto') q.set('backend', S.backend); if (S.pins) q.set('pins', S.pins.join(' ')); history.replaceState(null, '', `#${q}`); }
+async function link() { const n = ++linking, extra = used(), packed = await pack(S.source), inc = Object.keys(extra).length ? await pack(JSON.stringify(extra)) : ''; if (n !== linking) return; const q = new URLSearchParams({ rtl: packed, mode: S.mode, states: S.states, lanes: S.lanes, cycles: S.cycles, seed: S.seed, lane: S.lane }); if (inc) q.set('inc', inc); if (S.backend !== 'auto') q.set('backend', S.backend); if (S.pins) q.set('pins', S.pins.join(' ')); history.replaceState(null, '', `#${q}`); }
 async function open() {
   const q = new URLSearchParams(location.hash.slice(1)); if (!q.get('rtl')) { const p = PRESETS.find(p => p.id === q.get('preset')) || PRESETS[0]; await load(p); return; }
-  S.source = await unpack(q.get('rtl')); if (['single', 'ensemble', 'fault'].includes(q.get('mode'))) S.mode = q.get('mode'); if (/^[24]$/.test(q.get('states'))) S.states = Number(q.get('states')); for (const k of Object.keys(LIMITS)) { const n = Number(q.get(k)); if (q.has(k) && Number.isInteger(n) && n >= LIMITS[k][0] && n <= LIMITS[k][1]) S[k] = n; } if (q.get('backend') === 'cpu') S.backend = 'cpu'; if (q.has('pins')) S.pins = q.get('pins').split(' ').filter(Boolean);
+  S.source = await unpack(q.get('rtl')); S.files = q.get('inc') ? Object.fromEntries(Object.entries(JSON.parse(await unpack(q.get('inc')))).map(([n, t]) => [n, String(t)])) : {}; if (['single', 'ensemble', 'fault'].includes(q.get('mode'))) S.mode = q.get('mode'); if (/^[24]$/.test(q.get('states'))) S.states = Number(q.get('states')); for (const k of Object.keys(LIMITS)) { const n = Number(q.get(k)); if (q.has(k) && Number.isInteger(n) && n >= LIMITS[k][0] && n <= LIMITS[k][1]) S[k] = n; } if (q.get('backend') === 'cpu') S.backend = 'cpu'; if (q.has('pins')) S.pins = q.get('pins').split(' ').filter(Boolean);
   for (const p of PRESETS) if (await presetSource(p) === S.source) S.preset = p.id; $('rtl').value = S.source; gutter(); controls(); submit();
 }
 addEventListener('hashchange', () => open().catch(failed));
 $('share').onclick = async () => { await link(); let ok = true; try { await navigator.clipboard.writeText(location.href); } catch { ok = false; } $('share').textContent = ok ? 'LINK COPIED' : 'LINK IS IN THE ADDRESS BAR'; setTimeout(() => { $('share').textContent = 'SHARE'; }, 1600); };
 function vcd() { const use = file ? items : items.map(s => ({ ...s })); return writeVcd({ top: file ? 'imported' : design.top, signals: use, cycles: trace.cycles, text: (s, t) => trace.text(s, trace.lane, t), comment: `${design.top}, lane ${trace.lane}, seed ${S.seed}, ${S.states}-state` }); }
 $('export').onclick = () => { if (!trace || file) return; const a = el('a', { href: URL.createObjectURL(new Blob([vcd()], { type: 'application/octet-stream' })), download: `${design.top}_lane${trace.lane}.vcd` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
-async function take(f) { const text = await f.text(); if (/\.vcd$/i.test(f.name) || /^\s*\$(date|version|timescale|comment|scope)\b/.test(text)) view(f.name, text); else { Object.assign(S, { source: text, preset: null, pins: null, fitted: true }); $('rtl').value = text; gutter(); controls(); submit(); } }
+/** Opens a waveform, or a design and the files it includes. A file that something includes is kept beside the design; the rest are the design. */
+async function take(list) {
+  const got = await Promise.all([...list].map(async f => ({ name: f.name, text: await f.text() }))), wave = got.find(f => /\.vcd$/i.test(f.name) || /^\s*\$(date|version|timescale|comment|scope)\b/.test(f.text)); if (wave) { view(wave.name, wave.text); return; }
+  const base = n => n.split(/[\\/]/).at(-1), wanted = new Set([S.source, ...Object.values(S.files), ...got.map(f => f.text)].flatMap(includes).map(base)), extra = got.filter(f => wanted.has(f.name) || /\.(vh|svh|inc)$/i.test(f.name)), main = got.filter(f => !extra.includes(f));
+  for (const f of extra) S.files = { ...S.files, [f.name]: f.text };
+  if (main.length) { S.source = main.map(f => f.text).join('\n'); Object.assign(S, { preset: null, pins: null, fitted: true }); $('rtl').value = S.source; gutter(); controls(); }
+  if (main.length || extra.some(f => Object.hasOwn(used(), f.name))) submit(); else status(`kept ${extra.map(f => f.name).join(', ')}; the design does not include it`);
+}
 function view(name, text) { let v; try { v = readVcd(text); } catch (e) { failed(e); return; } id++; busy = false; file = { name, end: Math.max(1, v.end), timescale: v.timescale }; items = v.signals.map(s => ({ ...s, dims: [], name: s.path.split('.').at(-1) })); S.pins = null; S.open = new Set(['', ...items.map(s => s.path.split('.').slice(0, -1)).flatMap(p => p.map((_, i) => p.slice(0, i + 1).join('.')))]); S.fitted = true; S.cursors = { A: 0, B: null }; document.body.classList.remove('stale-wave'); document.body.classList.add('stale-run'); $('banner').hidden = true; scale(); build(); status(`viewing ${name}; run or edit the design to go back to it`); paint(); }
-$('import').onclick = () => $('file').click(); $('file').onchange = () => { const f = $('file').files[0]; if (f) take(f).catch(failed); $('file').value = ''; };
-addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drop'); }); addEventListener('dragleave', () => document.body.classList.remove('drop')); addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); const f = e.dataTransfer.files[0]; if (f) take(f).catch(failed); });
+$('import').onclick = () => $('file').click(); $('file').onchange = () => { const list = [...$('file').files]; $('file').value = ''; if (list.length) take(list).catch(failed); };
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drop'); }); addEventListener('dragleave', () => document.body.classList.remove('drop')); addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); const list = [...e.dataTransfer.files]; if (list.length) take(list).catch(failed); });
 
-export const page = { S, vcd, view, render, get file() { return file; }, get trace() { return trace; }, get run() { return run; }, get fault() { return fault; }, get items() { return items; }, laneOfFault }; globalThis.ologic = page;
+export const page = { S, vcd, view, take, render, get file() { return file; }, get trace() { return trace; }, get run() { return run; }, get fault() { return fault; }, get items() { return items; }, laneOfFault }; globalThis.ologic = page;
 open().catch(failed);

@@ -6,8 +6,8 @@ let latest = 0, held = null;    // the last good design: { key, sim }
 const cached = new Map(), post = (id, type, m = {}, move = []) => self.postMessage({ id, type, ...m }, move);
 
 function compile(m) {
-  const key = JSON.stringify([m.source, m.states, m.mode === 'fault']); if (cached.has(key)) return { ...cached.get(key), ms: 0 };
-  const t = performance.now(), net = compileVerilogToNetlist(m.source, undefined, { states: m.states }), faults = m.mode === 'fault', sim = compileSimulator(net, { states: m.states, faults }), ms = performance.now() - t;
+  const key = JSON.stringify([m.source, m.files, m.states, m.mode === 'fault']); if (cached.has(key)) return { ...cached.get(key), ms: 0 };
+  const t = performance.now(), net = compileVerilogToNetlist(m.source, undefined, { states: m.states, files: m.files }), faults = m.mode === 'fault', sim = compileSimulator(net, { states: m.states, faults }), ms = performance.now() - t;
   const strip = n => ({ name: n.name, module: n.module, path: n.path, kind: n.kind, line: n.line, children: n.children.map(strip) }), made = { key, sim, ms, tree: strip(net.tree[0] || net.tree), warnings: net.warnings };
   cached.set(key, made); if (cached.size > 6) cached.delete(cached.keys().next().value); return { ...made };
 }
@@ -32,9 +32,9 @@ async function job(m) {
   if (m.backend !== 'cpu') {
     device = await gpuDevice(); if (stop()) return;
     if (!device) note = 'WebGPU is not available'; else try {
-      post(m.id, 'stage', { text: 'building the GPU pipeline' }); const t = performance.now(), ready = pipelineFor(sim, device), slow = await Promise.race([ready.then(() => false), new Promise(r => setTimeout(r, 250, true))]); if (stop()) return;
+      const big = sim.program.gates > 8000 ? '; a design this large can take from ten seconds to minutes, and Backend: CPU skips it' : ''; post(m.id, 'stage', { text: `building the GPU pipeline${big}` }); const t = performance.now(), ready = pipelineFor(sim, device), slow = await Promise.race([ready.then(() => false), new Promise(r => setTimeout(r, 250, true))]); if (stop()) return;
       // A driver can take seconds over a large shader the first time. If the CPU needs under a second or so, its result stands in.
-      if (slow && m.mode !== 'single' && sim.program.gates * (m.mode === 'fault' ? sites * 2 : m.lanes) * m.cycles < 2e10) { const early = runOnCpu(sim, batch, m.cycles); send(m.id, 'done', early, { lane: m.lane, early: true, note: '', pipelineMs: 0, adapter: '', fault: m.mode === 'fault' ? faultReport(sim, early) : null }); }
+      if (slow && m.mode !== 'single' && sim.program.gates * (m.mode === 'fault' ? sites * 2 : m.lanes) * m.cycles < 2e10) { const early = runOnCpu(sim, batch, m.cycles); send(m.id, 'done', early, { lane: m.lane, early: true, big, note: '', pipelineMs: 0, adapter: '', fault: m.mode === 'fault' ? faultReport(sim, early) : null }); }
       await ready; if (stop()) return; pipelineMs = performance.now() - t;
       post(m.id, 'stage', { text: 'running on WebGPU' }); run = await runOnGpu(sim, batch, m.cycles, device); if (stop()) return;
       if (run.trace.length !== mine.length || run.trace.some((w, i) => w !== mine[i])) throw new Error('the GPU and the CPU disagree on this lane');
