@@ -57,8 +57,7 @@ These are single runs. The operating system caches built shaders, so a build tim
 ## Known limits
 
 - One clock for each design. Other constructs that are refused are listed in the reference; each refusal names its line.
-- A large design can take about 10 seconds to build on the GPU the first time. The page shows the CPU's result meanwhile when the run is small enough.
-- The page cannot take `` `include `` files. The command line can.
+- The GPU driver builds large shaders slowly the first time: about 10 seconds for 10,000 gates, and nearly a minute for sel2rtl's 16×16 annealer (36,000 gates) in 2-state, longer in 4-state. The page shows the CPU's result meanwhile when the run is small enough, and choosing the CPU backend skips the wait.
 - `always @*` blocks that depend on the order of events can differ from Icarus in a few cases, listed in the reference.
 - VCD files were not opened in GTKWave.
 

@@ -6,6 +6,7 @@ import { dirname, join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runOnCpu, faultReport } from '../viewer/sim.mjs';
+import { includes } from '../viewer/parse.mjs';
 import { writeVcd } from '../viewer/vcd.mjs';
 
 const HELP = `ologic run    design.v   simulate; reports assertions, and writes one lane with --vcd out.vcd
@@ -26,7 +27,7 @@ if (command === 'serve') {
 } else {
   if (!['run', 'wgsl', 'faults'].includes(command)) die(HELP); if (!path) die(`which design? ologic ${command} design.v`);
   try {
-    const source = readFileSync(path, 'utf8'), folder = dirname(path), files = {}; for (const m of source.matchAll(/^\s*`include\s+"([^"]+)"/gm)) if (existsSync(join(folder, m[1]))) files[m[1]] = readFileSync(join(folder, m[1]), 'utf8');
+    const source = readFileSync(path, 'utf8'), folder = dirname(path), files = {}, gather = text => { for (const n of includes(text)) if (!Object.hasOwn(files, n) && existsSync(join(folder, n))) gather(files[n] = readFileSync(join(folder, n), 'utf8')); }; gather(source);
     const states = whole('states', 2, 4), cycles = whole('cycles', 1, 1e6), lanes = whole('lanes', 1, 65536), lane = whole('lane', 0, 65535), seed = whole('seed', 0, 4294967295), options = { states, stimulus: pairs(o.set), files, params: pairs(o.param) }, net = compileVerilogToNetlist(source, o.top, options);
     if (command === 'wgsl') process.stdout.write(emitWGSLSimulator(net, options).code);
     else {

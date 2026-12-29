@@ -10,7 +10,7 @@ parses synthesizable IEEE 1364-2005 Verilog into a flattened, topologically leve
 ## capabilities
 
 - parse synthesizable Verilog-2005 modules (including multi-module instantiations, `generate` blocks, bitwise/arithmetic/shift/ternary operators, concatenations, part-selects, and `case`/`if-else` trees) directly in the browser with zero backend compiler
-- ingest `sel2rtl`-emitted Verilog (such as the checkerboard Ising spin-glass annealer, fixed-point filters, and pipelined datapaths) unmodified [partial: the annealer needs an `` `include `` file, which the command line reads but the page cannot take]
+- ingest `sel2rtl`-emitted Verilog (such as the checkerboard Ising spin-glass annealer, fixed-point filters, and pipelined datapaths) unmodified
 - detect combinational feedback loops at compile time and refuse them with a named `CombinationalLoopError` listing the exact signal cycle
 - pack multi-bit buses and bit-sliced primitives into Structure-of-Arrays (`SoA`) 32-bit word layouts aligned for coalesced WebGPU storage-buffer reads
 

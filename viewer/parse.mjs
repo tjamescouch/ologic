@@ -38,6 +38,10 @@ function based(width, signed, base, digits, line) {
   return { k: 'num', w, sized: !!width, signed: !!signed, v: v & all, x: x & all, line };
 }
 
+/** The key in files that `include "name" means: the name as written, or else the file without its folder. null when absent. */
+export const included = (files, name) => [name, name.split(/[\\/]/).at(-1)].find(n => Object.hasOwn(files, n)) ?? null;
+/** Every name a source includes. */
+export const includes = source => [...source.matchAll(/^[ \t]*`include[ \t]+"([^"\n]+)"/gm)].map(m => m[1]);
 /** Tokens of one source file. `files` answers `include; `notes` receives the // @directive comments. */
 export function lex(source, { files = {}, defines = {}, notes = [], warnings = [] } = {}) {
   const out = [], macros = new Map(Object.entries(defines).map(([k, v]) => [k, { args: null, body: String(v) }])), conds = [];
@@ -72,7 +76,8 @@ export function lex(source, { files = {}, defines = {}, notes = [], warnings = [
         if (!live()) continue;
         if (name === 'include') {
           const m2 = /^\s*"([^"]+)"/.exec(s.slice(i, i + 300)); if (!m2) fail('`include needs a quoted file name');
-          i += m2[0].length; if (!(m2[1] in files)) throw new UnsupportedConstructError(`\`include "${m2[1]}"`, line, 'paste the file in its place; the page has no file system'); scan(files[m2[1]], line, depth + 1); continue;
+          i += m2[0].length; const f = included(files, m2[1]); if (f === null) fail(`the included file "${m2[1]}" is missing; open it too, with the design or after it`);
+          try { scan(files[f], line, depth + 1); } catch (e) { if (e.line && !e.within) { e.within = f; e.message = e.message.replace(/^(line \d+: )?/, `$&in ${f}: `); } throw e; } continue;
         }
         const mac = macros.get(name); if (!mac) fail(`the macro \`${name} is not defined`);
         let body = mac.body;

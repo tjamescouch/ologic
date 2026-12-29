@@ -21,6 +21,10 @@ test('mistakes and unsupported constructs name their line', () => {
   refuses('module t(input clk, output reg q);\n always @(posedge clk)\n  q = #5 1;\nendmodule', 'UnsupportedConstructError', 3, ['#']); refuses('module t(input clk, input d, output reg q);\n reg c2;\n always @(posedge clk) c2 <= ~c2;\n always @(posedge c2) q <= d;\nendmodule', 'UnsupportedConstructError', 4, ['clock']);
   refuses('module t(input a);\n real r;\nendmodule', 'UnsupportedConstructError', 2, ['real']);
 });
+test('include files are found, nested, and named in errors', () => {
+  const s = 'module t(output [3:0] y);\n`include "inc/a.vh"\n assign y = K;\nendmodule', go = files => compileVerilogToNetlist(s, undefined, { files }); assert.doesNotThrow(() => go({ 'inc/a.vh': 'localparam K = 3;' })); assert.doesNotThrow(() => go({ 'a.vh': '`include "b.vh"', 'b.vh': 'localparam K = 3;' }), 'a picked file has no folder');
+  assert.throws(() => go({}), e => e.name === 'VerilogSyntaxError' && e.line === 2 && /inc\/a\.vh/.test(e.message)); assert.throws(() => go({ 'a.vh': '`nope' }), e => e.line === 2 && /in a\.vh: .*nope/.test(e.message)); assert.throws(() => go({ 'a.vh': '`include "a.vh"' }), /nest too deeply/); assert.throws(() => compileVerilogToNetlist('`include "toString"'), /toString/);
+});
 test('every node lies above everything it reads', () => {
   for (const f of ['alu.v', 'fifo.v', 'wallace_mac.v']) for (const states of [2, 4]) { const n = compileVerilogToNetlist(source(f), undefined, { states }), g = n.graph, at = new Map(); n.levels.forEach((ns, l) => ns.forEach(k => at.set(k, l))); const look = k => { while (k > 1 && !at.has(k) && g.op[k] !== LEAF) k = g.a[k]; return at.has(k) ? at.get(k) : -1; }; let seen = 0; n.levels.forEach((ns, l) => ns.forEach(k => { for (const q of [g.a[k], g.b[k], g.c[k]].slice(0, g.op[k] === 5 ? 3 : 2)) if (q !== undefined && q > 1) { assert.ok(look(q) < l || at.get(q) === undefined && look(q) < l); seen++; } })); assert.ok(seen > 100); assert.equal(n.levels.length, n.depth); }
 });
