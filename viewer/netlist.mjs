@@ -1,0 +1,140 @@
+// From raw logic to a levelized program: one acyclic graph that maps (state, inputs, cycle) to (every signal, next state).
+// Each cycle runs: inputs change, logic settles, SAMPLE, posedge registers load, logic settles, negedge registers load.
+import { elaborate, NET, SELF, Q, FIRE } from './elaborate.mjs';
+import { parse, CombinationalLoopError, VerilogSyntaxError, UnsupportedConstructError } from './parse.mjs';
+import { Graph, LEAF, NOT, AND, OR, XOR, MUX, SA } from './gates.mjs';
+import { planStimulus } from './stimulus.mjs';
+export { VerilogSyntaxError, UnsupportedConstructError, CombinationalLoopError, parse };
+
+export const INPUT = 1, STATE = 2;    // leaves of the final graph
+const LEAVES = LEAF, planes = p => (p ? 'x' : 'v');
+
+class Lowering {
+  constructor(design, faults) { this.d = design; this.g = new Graph(); this.faults = faults; this.states = []; this.stateAt = new Map(); this.shallow = false; this.reset(); }
+  reset() { this.contexts = []; this.latches = new Set(); this.fired = new Set(); }
+  state(key, init) { let i = this.stateAt.get(key); if (i === undefined) { i = this.states.length; this.stateAt.set(key, i); this.states.push({ key, init, node: this.g.leaf(STATE, i), next: null }); } return this.states[i].node; }
+  initial(bit, plane) { const r = this.d.init.get(bit); return r ? r[plane] : this.d.four ? 1 : 0; }
+
+  /** What a raw leaf stands for: another raw node, or a finished node written as ~n. */
+  leaf(kind, b, extra, ctx) {
+    const d = this.d;
+    if (kind === SELF) { const p = extra >> 1, plane = extra & 1; if (d.bitProc[b] !== p) return this.raw.leaf(NET, b, plane); this.latches.add(b); return ~ctx.old(b, plane); }
+    if (kind === Q) return ~ctx.q(b, extra);
+    if (kind === FIRE) return this.fire(b);
+    // NET
+    const r = d.resolved[b]; if (r === null) return ~ctx.input(b, extra); if (r === undefined) return ~(d.four ? 1 : 0);
+    if (r.inout) { const v = this.raw.leaf(5, b, 0), x = d.four ? this.raw.leaf(5, b, 1) : 0; return r.meet([v, x])[extra]; }
+    const p = d.kind[b] === 2 && d.four ? d.bitProc[b] : 0; if (!p) return r[extra];
+    return this.raw.mux(this.raw.leaf(FIRE, p), r[extra], this.initial(b, extra));    // an always @* that nothing has woken yet still holds its first value
+  }
+  fire(p) {
+    const proc = this.d.procs[p - 1], g = this.raw; if (proc.fireRoot !== undefined) return proc.fireRoot; const cheap = [], rest = []; if (proc.own.some(b => { const v = this.d.init.get(b); return v && !(v[0] === 1 && v[1] === 1); })) return proc.fireRoot = 1;
+    for (const b of proc.sens) (this.d.resolved[b] === null || this.d.kind[b] === 3 ? cheap : rest).push(b); let r = 0;
+    for (const b of [...cheap, ...(this.shallow ? [] : rest)]) { r = g.or(r, g.not(g.and(g.leaf(NET, b, 0), g.leaf(NET, b, 1)))); }
+    if (this.shallow && rest.length) r = 1; r = proc.sens.length ? g.or(r, g.leaf(6, p, 0)) : 0; return proc.fireRoot = r;
+  }
+  get raw() { return this.d.raw; }
+  evaluate(root, ctx) {
+    const g = this.g, R = this.raw, memo = ctx.memo, get = n => (n < 2 ? n : memo.get(n)); if (root < 2) return root; if (memo.has(root)) return memo.get(root);
+    const stack = [root], open = ctx.open;
+    const need = n => { if (n < 2 || memo.has(n)) return false; if (open.has(n)) this.loop(stack, n); stack.push(n); return true; };
+    while (stack.length) {
+      const n = stack.at(-1); if (memo.has(n)) { stack.pop(); continue; } let r;
+      switch (R.op[n]) {
+        case LEAVES: {
+          const kind = R.a[n], b = R.b[n], extra = R.c[n]; if (kind === 5) { r = ctx.input(b, extra); break; } if (kind === 6) { this.fired.add(b); r = ctx.fired(b); break; }
+          open.add(n); const t = this.leaf(kind, b, extra, ctx); if (t < 0) r = ~t; else { if (need(t)) continue; r = get(t); }
+          if (kind === NET && this.faults) { const s = this.faults.siteOf.get(b); if (s !== undefined) r = g.stuck(r, s, extra); } open.delete(n); break;
+        }
+        case NOT: if (need(R.a[n])) continue; r = g.not(get(R.a[n])); break;
+        case AND: case OR: { const zero = R.op[n] === AND ? 0 : 1; if (need(R.a[n])) continue; const a = get(R.a[n]); if (a === zero) { r = zero; break; } if (need(R.b[n])) continue; r = zero ? g.or(a, get(R.b[n])) : g.and(a, get(R.b[n])); break; }
+        case XOR: if (need(R.a[n]) || need(R.b[n])) continue; r = g.xor(get(R.a[n]), get(R.b[n])); break;
+        case MUX: { if (need(R.a[n])) continue; const s = get(R.a[n]); if (s !== 0 && need(R.b[n])) continue; if (s !== 1 && need(R.c[n])) continue; r = s === 1 ? get(R.b[n]) : s === 0 ? get(R.c[n]) : g.mux(s, get(R.b[n]), get(R.c[n])); break; }
+      }
+      memo.set(n, r); stack.pop();
+    }
+    return get(root);
+  }
+  loop(stack, n) {
+    const R = this.raw, d = this.d, names = []; let fire = false;
+    for (const m of stack.slice(stack.indexOf(n))) if (R.op[m] === LEAF) { if (R.a[m] === FIRE) fire = true; else if (R.a[m] === NET) { const b = R.b[m], s = d.signals[d.owner[b]], t = label(s, b - s.base); if (names.at(-1) !== t) names.push(t); } }
+    const e = new CombinationalLoopError(names.length > 1 && names[0] === names.at(-1) ? names.slice(0, -1) : names, d.signals[d.owner[R.b[n]]]?.line); e.fire = fire; throw e;
+  }
+}
+
+/** a[3], mem[2][0], or just a: the name of one bit of a signal. */
+export function label(s, i) {
+  let word = '', b = i; if (s.dims.length) { let n = Math.floor(i / s.w); b = i % s.w; const idx = []; for (let j = s.dims.length - 1; j >= 0; j--) { idx.unshift(n % s.dims[j].n + s.dims[j].lo); n = Math.floor(n / s.dims[j].n); } word = idx.map(q => `[${q}]`).join(''); }
+  return s.path + word + (s.scalar ? '' : `[${s.msb >= s.lsb ? s.lsb + b : s.lsb - b}]`);
+}
+
+/** Lowers an elaborated design to a program. options: keep ('all' or signal paths), faults (true to add stuck-at sites). */
+export function lower(design, options = {}) {
+  const d = design, four = d.four, visible = d.signals.filter(s => !s.local), clocks = findClocks(d);
+  const isClock = b => clocks.bits.has(b), sites = []; let faults = null;
+  if (options.faults) { const siteOf = new Map(); for (const s of visible) if (!s.dims.length && !s.integer) for (let i = 0; i < s.w; i++) if (!clocks.nets.has(s.base + i)) { siteOf.set(s.base + i, sites.length); sites.push({ signal: s.path, bit: i, name: label(s, i) }); } faults = { siteOf }; }
+  const run = shallow => {
+    for (const p of d.procs) delete p.fireRoot; const L = new Lowering(d, faults); L.shallow = shallow; const g = L.g, inputs = [], inputAt = new Map(); let k = 0;
+    for (const s of d.inputs) { const clock = isClock(s.base); inputs.push({ name: s.name, w: s.w, signed: s.signed, offset: k, clock, inout: s.dir === 'inout', signal: s }); for (let i = 0; i < s.w; i++) inputAt.set(s.base + i, k++); }
+    const plan = planStimulus(d, inputs, options); const input = (b, plane, clk) => { if (isClock(b)) return plane ? 0 : clk; const i = inputAt.get(b), p = plan.bits[i]; if (plane && !p.x) return 0; if (p.kind === 'const') return plane ? p.xv : p.v; return g.leaf(INPUT, i, plane); };
+    const procOf = b => d.procs[d.bitProc[b] - 1], context = (q, old, fired, clk) => ({ memo: new Map(), open: new Set(), q, old, fired, input: (b, p) => input(b, p, clk) });
+    const stateQ = (b, p) => L.state(b * 2 + p, L.initial(b, p)), latch = (b, p) => L.state(b * 2 + p, L.initial(b, p)), firedAt = p => L.state(-p, 0);
+    const first = context(stateQ, latch, firedAt, 0), netOf = (b, p) => L.evaluate(L.raw.leaf(NET, b, p), first), fireNow = p => L.evaluate(L.raw.leaf(FIRE, p), first);
+    const next = ctx => (b, p) => L.evaluate(procOf(b).next.get(b)[p], ctx), held = ctx => (b, p) => L.evaluate(L.raw.leaf(NET, b, p), { ...ctx, bare: true });
+    const edge = b => clocks.edge.get(procOf(b).id);
+    const afterPos = context((b, p) => (edge(b) === 'posedge' ? next(first)(b, p) : stateQ(b, p)), (b, p) => plain(b, p, first), fireNow, 1);
+    const afterNeg = context((b, p) => (edge(b) === 'posedge' ? next(first)(b, p) : next(afterPos)(b, p)), (b, p) => plain(b, p, afterPos), fireNow, 0);
+    const plain = (b, p, ctx) => L.evaluate(L.raw.leaf(NET, b, p), ctx), hasNeg = d.procs.some(p => p.kind === 'ff' && clocks.edge.get(p.id) === 'negedge');
+    const keep = options.keep === 'all' || !options.keep ? visible : visible.filter(s => options.keep.includes(s.path) || s.dir && s.scope === d.outputs[0]?.scope || /^assert_/.test(s.name)), signals = [];
+    for (const s of keep) { const v = [], x = [], n = s.w * s.dims.reduce((m, q) => m * q.n, 1); if (s.dims.length && n > (options.memoryBits ?? 4096)) continue; for (let i = 0; i < n; i++) { v.push(netOf(s.base + i, 0)); x.push(four ? netOf(s.base + i, 1) : 0); } signals.push({ name: s.name, path: s.path, w: s.w, msb: s.msb, lsb: s.lsb, signed: s.signed, scalar: s.scalar, dims: s.dims, dir: s.scope === d.inputs[0]?.scope || s.scope === d.outputs[0]?.scope ? s.dir : null, reg: s.reg && [2, 3].includes(d.kind[s.base]) && d.kind[s.base] === 3, clock: isClock(s.base) || clocks.nets.has(s.base), line: s.line, v, x, signal: s }); }
+    // Next states, discovered as they are needed: a register nothing reads costs nothing.
+    for (let i = 0; i < L.states.length; i++) { const st = L.states[i]; if (st.key < 0) { st.next = fireNow(-st.key); continue; } const b = st.key >> 1, p = st.key & 1; if (d.kind[b] === 3) st.next = edge(b) === 'posedge' ? next(first)(b, p) : next(afterPos)(b, p); else st.next = plain(b, p, hasNeg ? afterNeg : afterPos); }
+    return { L, g, inputs, plan, signals };
+  };
+  let r; try { r = run(false); } catch (e) { if (!e.fire) throw e; r = run(true); }
+  const { L, g, inputs, plan, signals } = r, latches = new Set([...L.latches].map(b => d.owner[b]));
+  const states = L.states.map((s, i) => { const b = s.key >> 1; return { init: s.init, next: s.next, node: s.node, name: s.key < 0 ? `always@${d.procs[-s.key - 1].line}.woken` : `${label(d.signals[d.owner[b]], b - d.signals[d.owner[b]].base)}.${planes(s.key & 1)}` }; });
+  return finish({ four, g, inputs, plan, signals, states, sites, latches: [...latches].map(i => d.signals[i]), clock: clocks.name, top: d.top, initial: d.init });
+}
+
+/** Which input clocks each clocked block, through any number of wires and inverters. */
+function findClocks(d) {
+  const L = new Lowering(d, null), g = L.g, ff = d.procs.filter(p => p.kind === 'ff'), bits = new Set(), nets = new Set(), edge = new Map(); let name = null, first = null;
+  const ctx = { memo: new Map(), open: new Set(), q: (b, p) => L.state(b * 2 + p, 0), old: (b, p) => L.state(b * 2 + p, 0), fired: () => 1, input: (b, p) => (p ? 0 : g.leaf(INPUT, b)) }, asked = d.notes.filter(n => n.kind === 'clock').map(n => n.text.split(/\s+/)[0]);
+  for (const p of ff) {
+    let n = L.evaluate(p.clock, ctx), inv = false; if (g.op[n] === NOT) { n = g.a[n]; inv = true; }
+    if (g.op[n] !== LEAF || g.a[n] !== INPUT) throw new UnsupportedConstructError(n < 2 ? 'a clock that never changes' : 'a clock made by logic or by a register', p.line, 'every clocked block must run from one clock input, directly or inverted; use an enable');
+    const b = g.b[n]; if (first === null) { first = b; name = d.signals[d.owner[b]].name; } else if (first !== b) throw new UnsupportedConstructError(`a second clock (${d.signals[d.owner[b]].name} beside ${name})`, p.line, 'one clock drives a design');
+    bits.add(b); edge.set(p.id, (p.edge === 'posedge') !== inv ? 'posedge' : 'negedge');
+  }
+  for (const n of asked) { const s = d.inputs.find(q => q.name === n); if (!s) throw new VerilogSyntaxError(`// @clock names ${n}, which is not an input`, d.notes.find(q => q.kind === 'clock').line); if (first === null) { first = s.base; bits.add(s.base); name = n; } else if (first !== s.base) throw new VerilogSyntaxError(`// @clock names ${n}, but the design is clocked by ${name}`, d.notes.find(q => q.kind === 'clock').line); }
+  if (first === null) { const s = d.inputs.find(q => q.w === 1 && /^(clk|clock)$/i.test(q.name)); if (s) { bits.add(s.base); name = s.name; } }
+  if (bits.size) for (const s of d.signals) if (!s.local && !s.reg && s.w === 1 && !s.dims.length) { let n = null; try { n = L.evaluate(d.raw.leaf(NET, s.base, 0), ctx); } catch { continue; } if (g.op[n] === LEAF && g.a[n] === INPUT && bits.has(g.b[n])) nets.add(s.base); }
+  return { bits, nets, edge, name };
+}
+
+/** Drops dead nodes and assigns levels: every operand of a gate at level k sits below k, looking through inverters. */
+function finish(p) {
+  const { g } = p, live = new Uint8Array(g.length), stack = [], mark = n => { if (n > 1 && !live[n]) { live[n] = 1; stack.push(n); } };
+  for (const s of p.signals) { s.v.forEach(mark); s.x.forEach(mark); } for (const s of p.states) mark(s.next);
+  while (stack.length) { const n = stack.pop(); switch (g.op[n]) { case MUX: mark(g.c[n]); case AND: case OR: case XOR: mark(g.b[n]); case NOT: case SA: mark(g.a[n]); } }
+  const level = new Int32Array(g.length), levels = [], leaves = []; let gates = 0;
+  for (let n = 2; n < g.length; n++) {
+    if (!live[n]) continue; const op = g.op[n], a = g.a[n]; if (op === LEAF) { leaves.push(n); continue; } if (op === NOT) { level[n] = level[a]; continue; }
+    const l = 1 + Math.max(level[a], op === SA ? 0 : level[g.b[n]], op === MUX ? level[g.c[n]] : 0); level[n] = l; (levels[l - 1] ||= []).push(n); if (op !== SA) gates++;
+  }
+  return { ...p, live, level, levels, leaves, gates, depth: levels.length };
+}
+
+/**
+ * Parses, elaborates, flattens and levelizes Verilog source. Throws VerilogSyntaxError, UnsupportedConstructError or
+ * CombinationalLoopError, each with a line. The netlist lowers itself again for other modes: netlist.program({ states, faults, keep }).
+ */
+export function compileVerilogToNetlist(source, topModule, options = {}) {
+  const designs = new Map(), programs = new Map(), states = options.states ?? 4;
+  const design = n => { if (!designs.has(n)) designs.set(n, elaborate(source, topModule, { ...options, states: n })); return designs.get(n); };
+  const program = (o = {}) => { const q = { ...options, states, ...o }, key = JSON.stringify([q.states, !!q.faults, q.keep || 'all', q.stimulus || null, q.memoryBits]); if (!programs.has(key)) programs.set(key, lower(design(q.states), q)); return programs.get(key); };
+  const d = design(states), p = program(), warnings = d.warnings.slice();
+  for (const s of p.latches) warnings.push({ line: s.line, message: `${s.path} keeps its old value when no branch assigns it${states === 4 ? ', or when its select is x' : ' (a latch)'}` });
+  return { top: d.top, states, clock: p.clock, inputs: p.inputs, outputs: d.outputs.map(s => s.name), signals: p.signals, registers: p.signals.filter(s => s.reg), tree: d.tree, levels: p.levels, graph: p.g, level: p.level, gates: p.gates, depth: p.depth, warnings: warnings.sort((a, b) => a.line - b.line), notes: d.notes, source, options, program };
+}

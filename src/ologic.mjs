@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+// The simulator without the page: node src/ologic.mjs <command> design.v [options]. It runs on the CPU.
+import { createServer } from 'node:http';
+import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { dirname, join, extname, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runOnCpu, faultReport } from '../viewer/sim.mjs';
+import { writeVcd } from '../viewer/vcd.mjs';
+
+const HELP = `ologic run    design.v   simulate; reports assertions, and writes one lane with --vcd out.vcd
+ologic wgsl   design.v   print the WebGPU compute shader
+ologic faults design.v   stuck-at fault coverage, listing what is not detected
+ologic serve             the page on http://127.0.0.1:8080 (--port to change)
+
+  --top NAME    --states 2|4 (4)    --cycles N (64)    --lanes N (32)    --lane N (0)    --seed N (1)
+  --set INPUT="random every 4"      stimulus for one input; may be repeated
+  --param NAME=VALUE                a parameter of the top module; may be repeated`;
+const { values: o, positionals: [command, path] } = parseArgs({ allowPositionals: true, options: { top: { type: 'string' }, states: { type: 'string', default: '4' }, cycles: { type: 'string', default: '64' }, lanes: { type: 'string', default: '32' }, lane: { type: 'string', default: '0' }, seed: { type: 'string', default: '1' }, port: { type: 'string', default: '8080' }, vcd: { type: 'string' }, set: { type: 'string', multiple: true, default: [] }, param: { type: 'string', multiple: true, default: [] }, help: { type: 'boolean', short: 'h' } } });
+const die = m => { console.error(m); process.exit(1); }, whole = (k, lo, hi) => { const n = Number(o[k]); if (!Number.isInteger(n) || n < lo || n > hi) die(`--${k} must be a whole number from ${lo} to ${hi}`); return n; }, pairs = list => Object.fromEntries(list.map(s => { const i = s.indexOf('='); if (i < 1) die(`"${s}" is not NAME=VALUE`); return [s.slice(0, i), s.slice(i + 1)]; }));
+
+if (o.help || !command) { console.log(HELP); process.exit(command || o.help ? 0 : 1); }
+if (command === 'serve') {
+  const root = fileURLToPath(new URL('../viewer/', import.meta.url)), types = { '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.v': 'text/plain; charset=utf-8' };
+  createServer((q, r) => { let f; try { f = normalize(join(root, decodeURIComponent(new URL(q.url, 'http://x').pathname))); } catch { r.writeHead(400).end(); return; } if (f.startsWith(root) && existsSync(f) && statSync(f).isDirectory()) f = join(f, 'index.html'); if (!f.startsWith(root) || !existsSync(f)) { r.writeHead(404).end(); return; } r.writeHead(200, { 'content-type': types[extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' }).end(readFileSync(f)); }).listen(whole('port', 0, 65535), '127.0.0.1', function () { console.log(`http://127.0.0.1:${this.address().port}/`); });
+} else {
+  if (!['run', 'wgsl', 'faults'].includes(command)) die(HELP); if (!path) die(`which design? ologic ${command} design.v`);
+  try {
+    const source = readFileSync(path, 'utf8'), folder = dirname(path), files = {}; for (const m of source.matchAll(/^\s*`include\s+"([^"]+)"/gm)) if (existsSync(join(folder, m[1]))) files[m[1]] = readFileSync(join(folder, m[1]), 'utf8');
+    const states = whole('states', 2, 4), cycles = whole('cycles', 1, 1e6), lanes = whole('lanes', 1, 65536), lane = whole('lane', 0, 65535), seed = whole('seed', 0, 4294967295), options = { states, stimulus: pairs(o.set), files, params: pairs(o.param) }, net = compileVerilogToNetlist(source, o.top, options);
+    if (command === 'wgsl') process.stdout.write(emitWGSLSimulator(net, options).code);
+    else {
+      for (const w of net.warnings) console.error(`${path}:${w.line}: ${w.message}`); const faults = command === 'faults', sim = compileSimulator(net, { ...options, faults }), run = runOnCpu(sim, { lanes: Math.max(lanes, lane + 1), seed, traceGroup: lane >> 5 }, cycles), t = run.telemetry;
+      console.log(`${net.top}: ${sim.program.gates} gates in ${sim.program.depth} levels; ${run.lanes} lanes x ${cycles} cycles in ${t.ms.toFixed(1)} ms, ${t.geps.toFixed(1)} billion gate evaluations a second`);
+      if (faults) { const r = faultReport(sim, run); console.log(`${r.detected} of ${r.total} stuck-at faults detected (${(r.coverage * 100).toFixed(1)}%)${r.omitted ? `; ${r.omitted} did not fit in one run` : ''}`); for (const q of r.rows) if (q.status !== 'detected') console.log(`  ${q.name} stuck at ${q.stuck}${q.status === 'possible' ? ': only makes an output unknown' : ''}`); }
+      else { let bad = 0; const first = run.firstEvents(); for (const c of run.channels) { const l = c.lanes(); bad += l.length; console.log(`${l.length ? 'FAIL' : 'ok  '} ${c.name}${l.length ? `: ${l.length} lanes, first lane ${l[0]} at cycle ${first.get(l[0])}` : ''}`); } if (bad) process.exitCode = 2; }
+      if (o.vcd) { writeFileSync(o.vcd, writeVcd({ top: net.top, signals: run.signals.filter(s => !s.dims.length), cycles, text: (s, k) => run.text(s, lane, k), comment: `${net.top}, lane ${lane}, seed ${seed}, ${states}-state` })); console.log(`wrote ${o.vcd}`); }
+    }
+  } catch (e) { die(`${path}${e.line ? `:${e.line}` : ''}: ${e.name}: ${e.message}`); }
+}

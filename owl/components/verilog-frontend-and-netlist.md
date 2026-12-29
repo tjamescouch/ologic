@@ -4,20 +4,20 @@ parses synthesizable IEEE 1364-2005 Verilog into a flattened, topologically leve
 
 ## state
 
-- parsed design: module ports, parameter bindings, wire and `reg` bit-widths (signed and unsigned vectors), continuous `assign` expressions, combinational `always @(*)` blocks, clocked `always @(posedge clk)` / `negedge` state elements, and synchronous memory arrays [not-implemented: greenfield spec]
-- levelized netlist: combinational nodes partitioned by topological depth (`level 0 .. L-1`) so every node within a depth level evaluates independently in parallel, plus a clean next-state register vector $s_{t+1} = F(s_t, x_t)$ [not-implemented: greenfield spec]
+- parsed design: module ports, parameter bindings, wire and `reg` bit-widths (signed and unsigned vectors), continuous `assign` expressions, combinational `always @(*)` blocks, clocked `always @(posedge clk)` / `negedge` state elements, and synchronous memory arrays [partial: one clock for each design; a second clock is refused by name]
+- levelized netlist: combinational nodes partitioned by topological depth (`level 0 .. L-1`) so every node within a depth level evaluates independently in parallel, plus a clean next-state register vector $s_{t+1} = F(s_t, x_t)$
 
 ## capabilities
 
-- parse synthesizable Verilog-2005 modules (including multi-module instantiations, `generate` blocks, bitwise/arithmetic/shift/ternary operators, concatenations, part-selects, and `case`/`if-else` trees) directly in the browser with zero backend compiler [not-implemented: greenfield spec]
-- ingest `sel2rtl`-emitted Verilog (such as the checkerboard Ising spin-glass annealer, fixed-point filters, and pipelined datapaths) unmodified [not-implemented: greenfield spec]
-- detect combinational feedback loops at compile time and refuse them with a named `CombinationalLoopError` listing the exact signal cycle [not-implemented: greenfield spec]
-- pack multi-bit buses and bit-sliced primitives into Structure-of-Arrays (`SoA`) 32-bit word layouts aligned for coalesced WebGPU storage-buffer reads [not-implemented: greenfield spec]
+- parse synthesizable Verilog-2005 modules (including multi-module instantiations, `generate` blocks, bitwise/arithmetic/shift/ternary operators, concatenations, part-selects, and `case`/`if-else` trees) directly in the browser with zero backend compiler
+- ingest `sel2rtl`-emitted Verilog (such as the checkerboard Ising spin-glass annealer, fixed-point filters, and pipelined datapaths) unmodified [partial: the annealer needs an `` `include `` file, which the command line reads but the page cannot take]
+- detect combinational feedback loops at compile time and refuse them with a named `CombinationalLoopError` listing the exact signal cycle
+- pack multi-bit buses and bit-sliced primitives into Structure-of-Arrays (`SoA`) 32-bit word layouts aligned for coalesced WebGPU storage-buffer reads
 
 ## interfaces
 
 exposes:
-- `compileVerilogToNetlist(source, topModule)` - parses, elaborates, flattens, and topologically levelizes Verilog source or throws a line-numbered `VerilogSyntaxError` / `CombinationalLoopError` [not-implemented: greenfield spec]
+- `compileVerilogToNetlist(source, topModule)` - parses, elaborates, flattens, and topologically levelizes Verilog source or throws a line-numbered `VerilogSyntaxError` / `CombinationalLoopError`
 
 ## invariants
 
