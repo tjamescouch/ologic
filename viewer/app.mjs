@@ -2,7 +2,7 @@
 import { PRESETS, presetSource } from './presets.mjs';
 import { readRun, laneOfFault } from './sim.mjs';
 import { included, includes } from './parse.mjs';
-import { readVcd, writeVcd } from './vcd.mjs';
+import { readVcd, writeVcd, words } from './vcd.mjs';
 import { draw, curve, valueOf, format } from './scope.mjs';
 
 const $ = id => document.getElementById(id), HEAD = 20, el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }, num = n => n.toLocaleString('en-US'), clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -14,7 +14,7 @@ let worker = null, id = 0, busy = false, design = null, trace = null, run = null
 function start() { worker = new Worker(new URL('worker.mjs', import.meta.url), { type: 'module' }); worker.onmessage = ({ data }) => { if (data.id === id) receive[data.type](data); }; worker.onerror = e => { e.preventDefault(); receive.refused({ error: { name: 'Error', message: e.message || 'the simulation worker stopped', line: 0 } }); worker.terminate(); worker = null; }; }
 function submit() {
   id++; if (busy === 'cpu') { worker?.terminate(); worker = null; } if (!worker) start();    // a long CPU run cannot be interrupted, only dropped
-  const viewed = file; busy = true; file = null; sent = performance.now(); if (trace) { if (viewed) { items = signals(design.meta); scale(); } build(); paint(); }    // what stays on screen meanwhile is the last run, under its own names
+  const viewed = file; busy = true; file = null; sent = performance.now(); if (trace) { if (viewed) { items = words(design.meta.signals); scale(); } build(); paint(); }    // what stays on screen meanwhile is the last run, under its own names
   document.body.classList.add('stale-wave', 'stale-run'); status('compiling');
   worker.postMessage({ type: 'job', id, source: S.source, files: used(), mode: S.mode, states: S.states, lanes: S.lanes, cycles: S.cycles, seed: S.seed, lane: S.lane, backend: S.backend }); link();
 }
@@ -28,7 +28,7 @@ const receive = {
   compiled(m) {
     $('banner').hidden = true; mark(0); design = m; S.lane = m.lane; $('lane').value = m.lane; $('wgsl').textContent = m.wgsl; const text = m.ms ? `${m.ms.toFixed(1)} ms` : 'cached'; $('compiled').replaceChildren('Verilog → WGSL ', el('b', { textContent: text }));
     const f = $('facts'); f.replaceChildren(el('p', { textContent: `${m.top}: ${num(m.meta.gates)} gates in ${m.depth} levels, ${num(m.stateWords)} state words, ${num(m.wgsl.split('\n').length)} lines of WGSL` }), ...cautions(m.warnings), el('p', { className: 'quiet', textContent: `Inputs: ${m.stimulus.map(s => `${s.name} ${s.text}${s.auto ? ' (default)' : ''}`).join(' · ')}` }), ...(Object.keys(used()).length ? [el('p', { className: 'quiet', textContent: `Includes: ${Object.keys(used()).join(' · ')}` })] : []));
-    items = signals(m.meta); build(); status('replaying the lane');
+    items = words(m.meta.signals); build(); status('replaying the lane');
   },
   warned(m) { $('facts').querySelectorAll('[data-warning]').forEach(e => e.remove()); $('facts').firstChild.after(...cautions(m.warnings)); },
   trace(m) { trace = readRun(design.meta, m.run); trace.lane = S.lane = m.lane; changes = new Map(); document.body.dataset.lane = m.lane; document.body.classList.remove('stale-wave'); scale(); $('lane').value = m.lane; if (!busy) status(idle()); else document.body.dataset.first = (performance.now() - sent).toFixed(1); paint(); },
@@ -44,7 +44,6 @@ const idle = () => `ready · ${{ single: 'one lane', ensemble: `${num(S.lanes)} 
 function lane(n) { S.lane = clamp(n, 0, S.mode === 'ensemble' ? S.lanes - 1 : S.mode === 'fault' && run ? run.lanes - 1 : 65535); $('lane').value = S.lane; if (trace && !file && S.lane >= trace.tracedLanes[0] && S.lane < trace.tracedLanes[1]) { trace.lane = S.lane; changes = new Map(); document.body.dataset.lane = S.lane; lower(); paint(); } if (file || (S.mode === 'single' && run)) submit(); else if (worker && !busy) worker.postMessage({ type: 'lane', id, lane: S.lane }); else submit(); lower(); link(); }
 
 // ---- signals ----
-function signals(meta) { const r = []; for (const s of meta.signals) { if (!s.dims.length) { r.push(s); continue; } const n = s.v.length / s.w; for (let i = 0; i < n; i++) { let k = i; const at = []; for (let j = s.dims.length - 1; j >= 0; j--) { at.unshift(k % s.dims[j].n + s.dims[j].lo); k = Math.floor(k / s.dims[j].n); } r.push({ ...s, dims: [], word: true, group: n > 256 ? `${s.path}[${i - i % 256}\u2013${Math.min(n, i - i % 256 + 256) - 1}]` : null, path: s.path + at.map(q => `[${q}]`).join(''), name: s.name + at.map(q => `[${q}]`).join(''), v: s.v.slice(i * s.w, (i + 1) * s.w), x: s.x.slice(i * s.w, (i + 1) * s.w) }); } } return r; }
 function pinned() {
   const by = new Map(items.map(s => [s.path, s])), have = (S.pins || []).filter(p => by.has(p)); if (have.length) return have.map(p => by.get(p)); if (S.pins && !S.pins.length) return [];
   const p = PRESETS.find(q => q.id === S.preset)?.pins?.filter(q => by.has(q)); if (p?.length && !file) return p.map(q => by.get(q)); return items.filter(s => file || (s.dir && !s.path.includes('.'))).slice(0, file ? 40 : 200);

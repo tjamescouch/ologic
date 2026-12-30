@@ -94,7 +94,7 @@ export function lower(design, options = {}) {
   };
   let r; try { r = run(false); } catch (e) { if (!e.fire) throw e; r = run(true); }
   const { L, g, inputs, plan, signals } = r, latches = new Set([...L.latches].map(b => d.owner[b]));
-  const states = L.states.map((s, i) => { const b = s.key >> 1; return { init: s.init, next: s.next, node: s.node, plane: s.key < 0 ? 0 : s.key & 1, given: s.key > 0 && !!d.init.get(b)?.[1], name: s.key < 0 ? `always@${d.procs[-s.key - 1].line}.woken` : `${label(d.signals[d.owner[b]], b - d.signals[d.owner[b]].base)}.${planes(s.key & 1)}` }; });
+  const states = L.states.map((s, i) => { const b = s.key >> 1; return { init: s.init, next: s.next, node: s.node, bit: s.key < 0 ? -1 : b, plane: s.key < 0 ? 0 : s.key & 1, given: s.key > 0 && !!d.init.get(b)?.[1], name: s.key < 0 ? `always@${d.procs[-s.key - 1].line}.woken` : `${label(d.signals[d.owner[b]], b - d.signals[d.owner[b]].base)}.${planes(s.key & 1)}` }; });
   return finish({ four, g, inputs, plan, signals, states, sites, latches: [...latches].map(i => d.signals[i]), clock: clocks.name, top: d.top, initial: d.init });
 }
 
@@ -166,6 +166,35 @@ function unknownSignals(p) {
   return p.signals.filter(s => !s.clock && s.x.some(n => at[n] !== 0));
 }
 
+/**
+ * For a 2-state design, the registers, latches and memories that start as x in 4-state and are not simply reset or loaded.
+ * `stuck` are x for good; `unset` are x until something writes them. A register counts as reset when one 1-bit input, held
+ * at 0 or 1, or the first values of other registers give it a constant, and as loaded when every clock edge gives it a known value.
+ */
+function unsetSignals(p, d) {
+  const { g } = p, n = g.length, U = 2, starts = p.states.map(s => s.plane === 1 && s.init === 1), pair = new Map(p.states.map((s, i) => [s.bit * 2 + s.plane, i])); if (!starts.includes(true)) return { stuck: [], unset: [] };
+  // Who reads each node, as one flat list, so that a change visits only what it can alter.
+  const args = m => (g.op[m] === LEAF ? [] : g.op[m] === NOT ? [g.a[m]] : g.op[m] === MUX ? [g.a[m], g.b[m], g.c[m]] : [g.a[m], g.b[m]]), from = new Int32Array(n + 1), leaves = new Map(), users = new Map();
+  for (let m = 2; m < n; m++) if (p.live[m]) { for (const a of args(m)) from[a + 1]++; if (g.op[m] === LEAF && g.a[m] === STATE) leaves.set(g.b[m], m); } for (let m = 0; m < n; m++) from[m + 1] += from[m];
+  const at = from.slice(), readers = new Int32Array(from[n]); for (let m = 2; m < n; m++) if (p.live[m]) for (const a of args(m)) readers[at[a]++] = m; p.states.forEach((s, i) => { if (!users.has(s.next)) users.set(s.next, []); users.get(s.next).push(i); });
+  const gate = (v, m) => { const a = v[g.a[m]], b = v[g.b[m]]; switch (g.op[m]) { case NOT: return a === U ? U : 1 - a; case AND: return a === 0 || b === 0 ? 0 : a === 1 && b === 1 ? 1 : U; case OR: return a === 1 || b === 1 ? 1 : a === 0 && b === 0 ? 0 : U; case XOR: return a === U || b === U ? U : a ^ b; case MUX: { const c = v[g.c[m]]; return a === 1 ? b : a === 0 ? c : b === c ? b : U; } } };
+  /** Sets leaves and carries the change on, in values 0, 1 and U for either. moved(i, value) hears of each changed next state and may return a leaf to set. */
+  const carry = (v, set, moved = () => null) => { const work = []; const put = (m, x) => { if (m === undefined || v[m] === x) return; v[m] = x; work.push(m); }; for (const [m, x] of set) put(m, x); while (work.length) { const m = work.pop(); for (const i of users.get(m) || []) { const q = moved(i, v[m]); if (q) put(...q); } for (let j = from[m]; j < from[m + 1]; j++) { const r = readers[j], x = gate(v, r); if (x !== v[r]) { v[r] = x; work.push(r); } } } return v; };
+  const all = leaf => { const v = new Int8Array(n); v[1] = 1; for (let m = 2; m < n; m++) if (p.live[m]) v[m] = g.op[m] === LEAF ? leaf(m) : gate(v, m); return v; }, input = m => g.a[m] !== STATE;
+  // x for good: suppose every such register holds x, and give up those whose next value could be another.
+  const held = new Set(p.states.flatMap((s, i) => (s.bit >= 0 && starts[pair.get(s.bit * 2 + 1)] ? [i] : []))), v = all(m => (!input(m) && held.has(g.b[m]) ? 1 : U)), free = (i, x) => (x !== 1 && held.delete(i) ? [leaves.get(i), U] : null); carry(v, [...held].flatMap(i => { const q = free(i, v[p.states[i].next]); return q ? [q] : []; }), free);
+  // Known from some cycle on: loaded at every edge from known values, or given a constant by one input or by registers that have first values.
+  const known = new Set(starts.flatMap((s, i) => (!s && p.states[i].plane === 1 ? [i] : []))), learn = (i, x) => (x === 0 && p.states[i].plane === 1 && !known.has(i) ? (known.add(i), [leaves.get(i), 0]) : null);
+  const w = all(m => (input(m) ? (g.c[m] ? 0 : U) : known.has(g.b[m]) ? 0 : U)), sweep = () => { const q = []; p.states.forEach((s, i) => { const l = learn(i, w[s.next]); if (l) q.push(l); }); carry(w, q, learn); }; sweep();
+  const pins = p.inputs.filter(i => i.w === 1 && !i.clock).map(i => i.offset), pinned = []; for (let m = 2; m < n; m++) if (p.live[m] && g.op[m] === LEAF && g.a[m] === INPUT && !g.c[m] && pins.includes(g.b[m])) pinned.push([[m, 0]], [[m, 1]]);
+  pinned.push([...leaves].filter(([i]) => { const s = p.states[i], x = pair.get(s.bit * 2 + 1); return s.bit < 0 || !starts[x ?? -1]; }).map(([i, m]) => [m, p.states[i].init]));
+  for (let more = true; more; ) {
+    more = false; for (const set of pinned) { const r = carry(w.slice(), set), found = []; for (const [i, s] of p.states.entries()) { if (s.plane !== 1 || known.has(i) || r[s.next] !== 0) continue; const o = pair.get(s.bit * 2); if (o !== undefined && r[p.states[o].next] === U) continue; known.add(i); found.push([leaves.get(i), 0]); } if (found.length) { more = true; carry(w, found, learn); sweep(); } }
+  }
+  const stuck = new Set(), unset = new Set(); p.states.forEach((s, i) => { if (!starts[i] || known.has(i)) return; const q = d.signals[d.owner[s.bit]]; if (!q.local) (held.has(i) ? stuck : unset).add(q); }); for (const q of stuck) unset.delete(q);
+  const list = q => [...q].sort((a, b) => a.line - b.line); return { stuck: list(stuck), unset: list(unset) };
+}
+
 /** Drops dead nodes and assigns levels: every operand of a gate at level k sits below k, looking through inverters. */
 function finish(p) {
   const { g } = p, live = new Uint8Array(g.length), stack = [], mark = n => { if (n > 1 && !live[n]) { live[n] = 1; stack.push(n); } };
@@ -189,13 +218,18 @@ export function compileVerilogToNetlist(source, topModule, options = {}) {
   const program = (o = {}) => { const q = { ...options, states, ...o }, key = JSON.stringify([q.states, !!q.faults, q.keep || 'all', q.stimulus || null, q.memoryBits]); if (!programs.has(key)) programs.set(key, lower(design(q.states), q)); return programs.get(key); };
   const d = design(states), p = program(), warnings = d.warnings.slice();
   for (const s of p.latches) warnings.push({ line: s.line, message: `${s.path} keeps its old value when no branch assigns it${states === 4 ? ', or when its select is x' : ' (a latch)'}` });
-  const byLine = (a, b) => a.line - b.line; let all = null, unknown = []; warnings.sort(byLine);
+  for (const s of p.signals) if (/^assert_/.test(s.name) && (s.w > 1 || s.dims.length)) warnings.push({ line: s.line, message: `${s.path} is not checked: an assertion must be 1 bit wide, and this is ${s.dims.length ? 'a memory' : `${s.w} bits`}` });
+  const byLine = (a, b) => a.line - b.line; let all = null, unknown = [], uninitialised = []; const names = n => (n.length > 4 ? `${n.slice(0, 4).join(', ')} and ${n.length - 4} more` : n.join(', ')); warnings.sort(byLine);
   /** All warnings, with the slower checks that quickWarnings leaves out. In 2-state the first use also compiles the design in 4-state, to find the signals that 2-state makes up. */
   const complete = () => {
-    if (all) return all; all = [...warnings, ...orderWarnings(d)].sort(byLine); if (states !== 2 || !(d.lost || d.notes.some(n => n.kind === 'stim') || options.stimulus)) return all; const by = new Map(); let found;
-    try { found = unknownSignals(program({ states: 4, faults: false })); } catch (e) { all.unshift({ line: e.line || 1, message: `4-state refuses this design, so 2-state may hide an x or z: ${e.message}` }); return all; }
+    if (all) return all; all = [...warnings, ...orderWarnings(d)].sort(byLine); if (states !== 2 || !(d.lost || d.notes.some(n => n.kind === 'stim') || options.stimulus || p.states.some(s => s.bit >= 0 && !d.init.has(s.bit)))) return all; const by = new Map(); let found, never;
+    try { const q = program({ states: 4, faults: false }); found = unknownSignals(q); never = unsetSignals(q, design(4)); } catch (e) { all.unshift({ line: e.line || 1, message: `4-state refuses this design, so 2-state may hide an x or z: ${e.message}` }); return all; }
     unknown = found.map(s => s.path); for (const s of found) by.set(s.line, [...(by.get(s.line) || []), s.path]);
-    for (const [line, n] of by) all.push({ line, message: `${n.length > 4 ? `${n.slice(0, 4).join(', ')} and ${n.length - 4} more` : n.join(', ')} can be x or z in 4-state, where 2-state gives 0 or 1` }); return all.sort(byLine);
+    for (const [line, n] of by) all.push({ line, message: `${names(n)} can be x or z in 4-state, where 2-state gives 0 or 1` });
+    // One line for the whole design each, however many there are.
+    const { stuck, unset } = never, tell = (q, text) => { if (q.length) all.push({ line: q[0].line, message: `${names(q.map(s => s.path))} ${text(q.length > 1)}` }); }; uninitialised = [...stuck, ...unset].map(s => s.path);
+    tell(stuck, many => `${many ? 'have' : 'has'} no initial value and nothing ever gives ${many ? 'them' : 'it'} a known one: x for good in 4-state, where 2-state starts at 0`);
+    tell(unset, many => `${many ? 'have' : 'has'} no initial value and no reset: x in 4-state until written, where 2-state starts at 0`); return all.sort(byLine);
   };
-  return { top: d.top, states, clock: p.clock, inputs: p.inputs, outputs: d.outputs.map(s => s.name), signals: p.signals, registers: p.signals.filter(s => s.reg), tree: d.tree, levels: p.levels, graph: p.g, level: p.level, gates: p.gates, depth: p.depth, get warnings() { return complete(); }, get unknown() { complete(); return unknown; }, quickWarnings: warnings, notes: d.notes, source, options, program };
+  return { top: d.top, states, clock: p.clock, inputs: p.inputs, outputs: d.outputs.map(s => s.name), signals: p.signals, registers: p.signals.filter(s => s.reg), tree: d.tree, levels: p.levels, graph: p.g, level: p.level, gates: p.gates, depth: p.depth, get warnings() { return complete(); }, get unknown() { complete(); return unknown; }, /** In 2-state, the registers and memories that 4-state starts at x and nothing resets. */ get uninitialised() { complete(); return uninitialised; }, quickWarnings: warnings, notes: d.notes, source, options, program };
 }
