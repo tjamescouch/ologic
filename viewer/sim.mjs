@@ -30,6 +30,7 @@ function configure(sim, batch, cycles) {
   const stim = new Uint32Array(Math.max(1, table.length + (data?.length || 0))); stim.set(table); if (data) stim.set(data, table.length);
   const u = { count, base, groups, lanes: asked, seed: (batch.seed ?? 1) >>> 0, t0: 0, cycles, lane: batch.lane ?? 0, tracebase, tracecount, data: table.length };
   const size = { state: p.states.length * count, trace: cycles * k.probes.length * tracecount, stats: cycles * k.stats.length * 2, flags: k.flagWords * count };
+  for (const [n, w] of Object.entries(size)) if (w > 2 ** 28) throw new RangeError(`the ${n} buffer needs ${Math.round(w / 262144)} MB, more than the 1024 MB a run may use; use fewer cycles or lanes`);
   return { u, size, stim, masks: faultMasks(p.sites.length, base, p.sites.length ? count : 0, batch.faults), faults };
 }
 

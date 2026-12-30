@@ -55,6 +55,7 @@ test('statistics cover every output, however wide', () => {
   const s = sim('module t(input clk, input [299:0] a, b, input [7:0] c, output [299:0] p, q, output [7:0] r); assign p = a, q = ~b, r = c; endmodule'), run = runOnCpu(s, { lanes: 40, seed: 3, traceGroups: 2 }, 3); assert.deepEqual(run.watch.map(w => w.path), ['p', 'q', 'r']);
   for (const w of run.watch) { const want = new Array(w.w).fill(0); for (let l = 0; l < 40; l++) run.bits(w.path, l, 2).forEach((v, i) => { want[i] += v; }); assert.deepEqual(run.statistic(w.path, 2).ones, want); }
 });
+test('a run too large to hold is refused with the buffer it needs', () => { const s = sim('module t(input clk, input [7:0] a, output [59999:0] y); assign y = {7500{a}}; endmodule'); assert.throws(() => runOnCpu(s, { lanes: 32, trace: false }, 20000), e => e instanceof RangeError && /stats buffer needs 9155 MB/.test(e.message)); });
 test('2-state names each signal that 4-state can make x or z', () => {
   const head = 'module t(input clk, input [3:0] a, b, input [7:0] v, output [3:0] y, output reg [3:0] q);\n', names = body => compileVerilogToNetlist(`${head}${body}\nendmodule`, undefined, { states: 2 }).unknown;
   assert.deepEqual(names(' assign y = v[a[2:0]]; always @(posedge clk) q <= a / (b | 1);'), []); assert.deepEqual(names(' assign y = v[a]; always @(posedge clk) q <= a;'), ['y']); assert.deepEqual(names(' assign y = a; always @(posedge clk) q <= a / b;'), ['q']);
