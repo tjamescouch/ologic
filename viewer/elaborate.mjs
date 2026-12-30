@@ -257,7 +257,7 @@ export function elaborate(source, top, options = {}) {
       case 'if': { const { t } = W.truth(selfValue(s.c, P)); if (t === 1) return exec(s.a, P); if (t === 0) return s.b ? exec(s.b, P) : undefined; const a = fork(P), b = fork(P); exec(s.a, a); if (s.b) exec(s.b, b); return merge(P, [t], [a, b]); }
       case 'case': return execCase(s, P);
       case 'for': case 'while': case 'repeat': {
-        let n = 0, left = Infinity; if (s.k === 'for') exec(s.init, P); if (s.k === 'repeat') { const r = selfValue(s.n, P), t = size(s.n, P.scope); if (!isConst(r)) refuse('a repeat count that is a signal', s.line); left = isKnown(r) ? Number(W.signed(r, t.signed)) : 0; }
+        let n = 0, left = Infinity; if (s.k === 'for') { exec(s.init, P); if (s.init.lhs.k !== 'cat') targets(s.init.lhs, P).s.loop = true; } if (s.k === 'repeat') { const r = selfValue(s.n, P), t = size(s.n, P.scope); if (!isConst(r)) refuse('a repeat count that is a signal', s.line); left = isKnown(r) ? Number(W.signed(r, t.signed)) : 0; }
         for (;; n++) {
           if (n > MAX_LOOP) fail(`this loop runs more than ${MAX_LOOP} times`, s.line); if (n >= left) return;
           if (s.c) { const { t } = W.truth(selfValue(s.c, P)); if (t > 1) refuse('a loop whose end depends on a signal', s.line, 'a loop has to unroll at compile time'); if (!t) return; }
