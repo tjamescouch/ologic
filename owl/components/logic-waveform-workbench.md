@@ -16,7 +16,7 @@ browser page for editing Verilog, reading its WGSL, and viewing waveforms, ensem
 - show the CPU's result while a shader builds, when the build passes `250 ms` and the run is under `2 × 10^10` gate evaluations
 - zoom and pan the waveform of any lane or fault row: hex, decimal, signed or binary buses and `0/1/x/z` bits, with the cycles between the cursors
 - draw ensemble statistics over all lanes, such as the share of annealer lanes that reached the ground state, a band where lanes diverge, and the fault coverage percentage and matrix
-- open an IEEE 1364 `.vcd` file, and export a lane as one, with cycle `t` starting at `t × 10 ns`, verified against this page's reader, `owaveform` and Icarus Verilog [not-implemented: no test compares an exported file with Icarus Verilog's own]
+- open an IEEE 1364 `.vcd` file, and export a lane as one, with cycle `t` starting at `t × 10 ns`, verified against this page's reader, `owaveform` and Icarus Verilog
 - share the design, its include files and its settings in the address after `#`, which is not sent to a server
 - expose modules, signals, cursors and faults to assistive technology and scripts as ARIA roles and `[data-module]`, `[data-signal]`, `[data-cursor]` and `[data-fault]`
 

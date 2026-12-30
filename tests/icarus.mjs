@@ -35,7 +35,7 @@ export function icarus(source, sim, { lanes = [0], cycles, seed = 1, data = null
     tb.push(`    for (t = 0; t < ${cycles}; t = t + 1) begin`, `      ${lanes.map((_, k) => `v${k} = m${k}[t];`).join(' ')}`, `      #(t * 10 + 5 - $time) clk = 1; #3 clk = 0; #2;`, '    end', '    $finish;', '  end', 'endmodule', ''); writeFileSync(join(dir, 'tb.v'), tb.join('\n'));
     try { execFileSync('iverilog', ['-g2005', '-o', 'sim', '-s', 'ologic_tb', 'tb.v', 'dut.v'], { cwd: dir, stdio: 'pipe' }); } catch (e) { const err = new Error(`iverilog refuses it: ${e.stderr}`); err.icarus = true; throw err; }
     execFileSync('vvp', ['sim'], { cwd: dir, stdio: 'pipe', timeout: 120000 }); const vcd = readVcd(readFileSync(join(dir, 'out.vcd'), 'utf8')), by = new Map(vcd.signals.map(s => [s.path, s]));
-    return lanes.map((_, k) => ({ get: (path, t) => { const s = by.get(`ologic_tb.d${k}.${path}`); return s ? valueAt(s, t * 10 + 4) : null; }, has: path => by.has(`ologic_tb.d${k}.${path}`) }));
+    return lanes.map((_, k) => ({ get: (path, t) => { const s = by.get(`ologic_tb.d${k}.${path}`); return s ? valueAt(s, t * 10 + 4) : null; }, has: path => by.has(`ologic_tb.d${k}.${path}`), signal: path => by.get(`ologic_tb.d${k}.${path}`), paths: vcd.signals.map(s => s.path).filter(p => p.startsWith(`ologic_tb.d${k}.`)).map(p => p.slice(`ologic_tb.d${k}.`.length)) }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 const pathOf = p => p.split('.').map(q => { const m = /^(.*?)((?:\[-?\d+\])?)$/.exec(q); return vname(m[1]) + m[2]; }).join('.');
