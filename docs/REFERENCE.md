@@ -13,7 +13,7 @@ These are refused, with the line number: a second clock, a clock made by logic o
 
 - An expression with an unsized number is worked out at the width it is assigned to when that is narrower. Only `x` bits can differ.
 - An index wider than 32 bits is used whole, so it reads `x` past the end of the vector. Icarus uses its low 32 bits.
-- `always @*` in Icarus waits for an event. ologic models the usual cases. It can differ for latches fed by wires, asynchronous resets or initial values, for blocks that read their own variable before writing it, and for blocks that read nothing (ologic warns about these).
+- `always @*` in Icarus waits for an event. ologic models the usual cases. It can differ for latches whose enable comes through a wire or from a register with an asynchronous reset, for blocks that read their own variable before writing it, and for blocks that read nothing (ologic warns about these).
 
 ## Stimulus
 
