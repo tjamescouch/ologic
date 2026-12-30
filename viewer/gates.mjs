@@ -48,12 +48,12 @@ export const isKnown = a => known(a);
 
 /** Verilog operators over bit vectors {v, x}, least significant bit first, with IEEE 1364 four-state rules. */
 export class Words {
-  constructor(g, four) { this.g = g; this.four = four; }
+  constructor(g, four) { this.g = g; this.four = four; this.lost = false; }    // lost: 2-state read 0 somewhere that 4-state might read x or z
   zeros(w) { return { v: new Array(w).fill(0), x: new Array(w).fill(0) }; }
-  unknown(w) { const f = this.four ? 1 : 0; return { v: new Array(w).fill(f), x: new Array(w).fill(f) }; }
-  floating(w) { return { v: new Array(w).fill(0), x: new Array(w).fill(this.four ? 1 : 0) }; }
+  unknown(w) { const f = this.four ? 1 : 0; this.lost = true; return { v: new Array(w).fill(f), x: new Array(w).fill(f) }; }
+  floating(w) { this.lost = true; return { v: new Array(w).fill(0), x: new Array(w).fill(this.four ? 1 : 0) }; }
   number(v, w) { const r = this.zeros(w); let n = BigInt.asUintN(w, BigInt(v)); for (let i = 0; n && i < w; i++, n >>= 1n) r.v[i] = Number(n & 1n); return r; }
-  literal(v, x, w) { const r = this.number(v, w); if (x) { r.x = this.number(x, w).v; if (!this.four) for (let i = 0; i < w; i++) if (r.x[i]) { r.v[i] = 0; r.x[i] = 0; } } return r; }
+  literal(v, x, w) { const r = this.number(v, w); if (x) { this.lost = true; r.x = this.number(x, w).v; if (!this.four) for (let i = 0; i < w; i++) if (r.x[i]) { r.v[i] = 0; r.x[i] = 0; } } return r; }
   signed(a, s) { let n = toBig(a.v); return s && a.v.at(-1) ? n - (1n << BigInt(a.v.length)) : n; }
   extend(a, w, signed) {
     const n = a.v.length; if (n === w) return a; if (n > w) return { v: a.v.slice(0, w), x: a.x.slice(0, w) };
@@ -68,7 +68,7 @@ export class Words {
     return { t, f: a.x.every(x => x === 0) ? g.not(t) : g.not(this.tree(a.v.map((v, i) => g.or(v, a.x[i])), or, 0)) };
   }
   bool(t, f) { const g = this.g; return f === g.not(t) ? { v: [t], x: [0] } : { v: [g.not(f)], x: [g.and(g.not(t), g.not(f))] }; }
-  poison(a, bad) { if (bad === 0) return a; if (!this.four) return { v: a.v.map(v => this.g.and(v, this.g.not(bad))), x: a.x }; return { v: a.v.map(v => this.g.or(v, bad)), x: a.x.map(x => this.g.or(x, bad)) }; }
+  poison(a, bad) { if (bad === 0) return a; this.lost = true; if (!this.four) return { v: a.v.map(v => this.g.and(v, this.g.not(bad))), x: a.x }; return { v: a.v.map(v => this.g.or(v, bad)), x: a.x.map(x => this.g.or(x, bad)) }; }
   zip(a, b, f) { const v = [], x = []; for (let i = 0; i < a.v.length; i++) { const r = f(a.v[i], a.x[i], b.v[i], b.x[i]); v.push(r[0]); x.push(r[1]); } return { v, x }; }
   not(a) { const g = this.g; return { v: a.v.map((v, i) => g.or(g.not(v), a.x[i])), x: a.x.slice() }; }
   and(a, b) { const g = this.g; return this.zip(a, b, (av, ax, bv, bx) => { if (ax === 0 && bx === 0) return [g.and(av, bv), 0]; const may = g.and(g.or(av, ax), g.or(bv, bx)), one = g.and(g.and(av, g.not(ax)), g.and(bv, g.not(bx))); return [may, g.and(may, g.not(one))]; }); }

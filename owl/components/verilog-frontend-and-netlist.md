@@ -29,7 +29,7 @@ compiles synthesizable IEEE 1364-2005 Verilog and its include files into one fla
 ## interfaces
 
 exposes:
-- a compiler that takes Verilog source, include files, a top module, parameter values and `2-state` or `4-state`, and returns a levelized netlist with its warnings [partial: the CLI accepts `--states 3` and runs it as 2-state]
+- a compiler that takes Verilog source, include files, a top module, parameter values and `2-state` or `4-state`, and returns a levelized netlist with its warnings
 
 ## invariants
 

@@ -24,6 +24,7 @@ class Lowering {
     // NET
     const r = d.resolved[b]; if (r === null) return ~ctx.input(b, extra); if (r === undefined) return ~(d.four ? 1 : 0);
     if (r.inout) { const v = this.raw.leaf(5, b, 0), x = d.four ? this.raw.leaf(5, b, 1) : 0; return r.meet([v, x])[extra]; }
+    if (d.kind[b] === 2) { const q = d.procs[d.bitProc[b] - 1]; if (!q.sens.length && !q.self.length) return this.initial(b, extra); }    // it reads nothing, so it never runs
     const p = d.kind[b] === 2 && d.four ? d.bitProc[b] : 0; if (!p) return r[extra];
     return this.raw.mux(this.raw.leaf(FIRE, p), r[extra], this.initial(b, extra));    // an always @* that nothing has woken yet still holds its first value
   }
@@ -93,7 +94,7 @@ export function lower(design, options = {}) {
   };
   let r; try { r = run(false); } catch (e) { if (!e.fire) throw e; r = run(true); }
   const { L, g, inputs, plan, signals } = r, latches = new Set([...L.latches].map(b => d.owner[b]));
-  const states = L.states.map((s, i) => { const b = s.key >> 1; return { init: s.init, next: s.next, node: s.node, name: s.key < 0 ? `always@${d.procs[-s.key - 1].line}.woken` : `${label(d.signals[d.owner[b]], b - d.signals[d.owner[b]].base)}.${planes(s.key & 1)}` }; });
+  const states = L.states.map((s, i) => { const b = s.key >> 1; return { init: s.init, next: s.next, node: s.node, plane: s.key < 0 ? 0 : s.key & 1, given: s.key > 0 && !!d.init.get(b)?.[1], name: s.key < 0 ? `always@${d.procs[-s.key - 1].line}.woken` : `${label(d.signals[d.owner[b]], b - d.signals[d.owner[b]].base)}.${planes(s.key & 1)}` }; });
   return finish({ four, g, inputs, plan, signals, states, sites, latches: [...latches].map(i => d.signals[i]), clock: clocks.name, top: d.top, initial: d.init });
 }
 
@@ -111,6 +112,58 @@ function findClocks(d) {
   if (first === null) { const s = d.inputs.find(q => q.w === 1 && /^(clk|clock)$/i.test(q.name)); if (s) { bits.add(s.base); name = s.name; } }
   if (bits.size) for (const s of d.signals) if (!s.local && !s.reg && s.w === 1 && !s.dims.length) { let n = null; try { n = L.evaluate(d.raw.leaf(NET, s.base, 0), ctx); } catch { continue; } if (g.op[n] === LEAF && g.a[n] === INPUT && bits.has(g.b[n])) nets.add(s.base); }
   return { bits, nets, edge, name };
+}
+
+/**
+ * The always @* blocks whose result hangs on the order in which Icarus Verilog runs its events, as { line, message }: those
+ * that read what they write, and latches whose enable changes after their data, through logic or an asynchronous reset.
+ */
+function orderWarnings(d) {
+  const g = d.raw, out = [], source = b => { for (let r; ; b = g.b[r]) { r = d.resolved[b]?.[0]; if (!(r > 1 && g.op[r] === LEAF && g.a[r] === NET && r !== undefined)) return b; } };    // through nets that only rename another
+  const names = bs => { const n = [...new Set(bs.map(b => d.signals[d.owner[b]].path))]; return n.length > 3 ? `${n.slice(0, 3).join(', ')} and ${n.length - 3} more` : n.join(', '); };
+  for (const p of d.procs) {
+    if (p.kind !== 'comb') continue; if (p.self.length) { out.push({ line: p.line, message: `this block reads ${names(p.self)} before writing it, so results may differ from Icarus Verilog, which runs it once for every event` }); continue; }
+    const own = n => g.a[n] === SELF && d.bitProc[g.b[n]] === p.id;    // a block reads everything through SELF leaves; only those of its own bits are old values
+    // hold[n] is 1 where node n passes an old value on. What it depends on is the latch's enable.
+    const seen = new Set(), stack = p.writes.flatMap(b => d.resolved[b]), hold = new Map(), get = n => hold.get(n) ?? 0; let latch = false;
+    while (stack.length) { const n = stack.pop(); if (n < 2 || seen.has(n)) continue; seen.add(n); if (g.op[n] === LEAF) latch ||= own(n); else for (const q of [g.a[n], ...(g.op[n] === NOT ? [] : [g.b[n]]), ...(g.op[n] === MUX ? [g.c[n]] : [])]) stack.push(q); } if (!latch) continue;
+    for (const n of [...seen].sort((a, b) => a - b)) {
+      const a = g.a[n], b = g.b[n], c = g.c[n]; let h = 0;
+      switch (g.op[n]) { case LEAF: h = own(n) ? 1 : 0; break; case NOT: h = get(a); break; case XOR: h = g.or(get(a), get(b)); break; case AND: h = g.or(g.and(get(a), get(b) ? 1 : b), g.and(get(b), get(a) ? 1 : a)); break; case OR: h = g.or(g.and(get(a), get(b) ? 1 : g.not(b)), g.and(get(b), get(a) ? 1 : g.not(a))); break; case MUX: h = g.or(get(a), g.mux(a, get(b), get(c))); break; }
+      if (h) hold.set(n, h);
+    }
+    const late = new Set(), wires = [], resets = [], held = []; for (const b of p.writes) {
+      const near = new Set(), next = d.resolved[b].map(get), bits = []; while (next.length) { const n = next.pop(); if (n < 2 || near.has(n)) continue; near.add(n); if (g.op[n] === LEAF) { if (!own(n)) bits.push(g.b[n]); } else next.push(g.a[n], ...(g.op[n] === NOT ? [] : [g.b[n]]), ...(g.op[n] === MUX ? [g.c[n]] : [])); }
+      for (const q of bits) { const s = source(q); if (d.resolved[s] === null) continue; if (d.kind[s] === 3) { if (!d.procs[d.bitProc[s] - 1].async) continue; resets.push(q); } else if (d.resolved[s] && !d.resolved[s].inout && d.resolved[s][0] < 2) continue; else wires.push(q); late.add(b); }
+    }
+    for (const b of p.writes) if (late.has(b)) held.push(b); if (!held.length) continue;
+    const from = [wires.length ? `comes through a wire (${names(wires)})` : '', resets.length ? `comes from a register with an asynchronous reset (${names(resets)})` : ''].filter(Boolean).join(' and ');
+    out.push({ line: p.line, message: `${names(held)} may differ from Icarus Verilog: it is a latch whose enable ${from}, so its value depends on the order of events` });
+  }
+  return out;
+}
+
+/**
+ * For a 2-state design, the signals that can be x or z in 4-state when every register starts at 0. A register's unknown
+ * plane is taken to be 0 until some path is found that can set it; whatever does not then fold to 0 can be unknown.
+ */
+function unknownSignals(p) {
+  const { g } = p, STEPS = 32, clean = new Set(), at = new Int32Array(g.length); at[1] = 1; let h; const or = (a, b) => h.not(h.and(h.not(a), h.not(b)));    // from AND and NOT alone, so that a value and its opposite, built separately, meet in one node
+  p.states.forEach((s, i) => { if (s.plane === 1 && !s.given) clean.add(i); });
+  for (let step = 0; ; step++) {
+    h = new Graph(); for (let n = 2; n < g.length; n++) {
+      if (!p.live[n]) continue; const a = at[g.a[n]], b = at[g.b[n]], c = at[g.c[n]];
+      switch (g.op[n]) {
+        case LEAF: at[n] = g.a[n] === STATE ? (clean.has(g.b[n]) ? 0 : h.leaf(STATE, g.b[n])) : g.c[n] && p.plan.bits[g.b[n]].kind === 'data' ? 0 : h.leaf(INPUT, g.b[n], g.c[n]); break;
+        case NOT: at[n] = h.not(a); break; case AND: at[n] = h.and(a, b); break; case OR: at[n] = or(a, b); break; case XOR: at[n] = h.xor(a, b); break; case MUX: at[n] = b === c ? b : or(h.and(a, b), h.and(h.not(a), c)); break;
+      }
+    }
+    const found = [...clean].filter(i => at[p.states[i].next] !== 0); if (!found.length) break; for (const i of found) clean.delete(i);
+    if (step >= STEPS) {    // a long chain: whatever a found register can reach may be unknown
+      const reach = new Uint8Array(g.length), hit = i => !clean.has(i) && p.states[i].plane === 1; for (let more = true; more; ) { more = false; for (let n = 2; n < g.length; n++) if (p.live[n] && !reach[n]) reach[n] = g.op[n] === LEAF ? +(g.a[n] === STATE && hit(g.b[n])) : +!!(reach[g.a[n]] || (g.op[n] !== NOT && reach[g.b[n]]) || (g.op[n] === MUX && reach[g.c[n]])); for (const i of [...clean]) if (reach[p.states[i].next]) { clean.delete(i); more = true; } }
+    }
+  }
+  return p.signals.filter(s => !s.clock && s.x.some(n => at[n] !== 0));
 }
 
 /** Drops dead nodes and assigns levels: every operand of a gate at level k sits below k, looking through inverters. */
@@ -136,5 +189,13 @@ export function compileVerilogToNetlist(source, topModule, options = {}) {
   const program = (o = {}) => { const q = { ...options, states, ...o }, key = JSON.stringify([q.states, !!q.faults, q.keep || 'all', q.stimulus || null, q.memoryBits]); if (!programs.has(key)) programs.set(key, lower(design(q.states), q)); return programs.get(key); };
   const d = design(states), p = program(), warnings = d.warnings.slice();
   for (const s of p.latches) warnings.push({ line: s.line, message: `${s.path} keeps its old value when no branch assigns it${states === 4 ? ', or when its select is x' : ' (a latch)'}` });
-  return { top: d.top, states, clock: p.clock, inputs: p.inputs, outputs: d.outputs.map(s => s.name), signals: p.signals, registers: p.signals.filter(s => s.reg), tree: d.tree, levels: p.levels, graph: p.g, level: p.level, gates: p.gates, depth: p.depth, warnings: warnings.sort((a, b) => a.line - b.line), notes: d.notes, source, options, program };
+  const byLine = (a, b) => a.line - b.line; let all = null, unknown = []; warnings.sort(byLine);
+  /** All warnings, with the slower checks that quickWarnings leaves out. In 2-state the first use also compiles the design in 4-state, to find the signals that 2-state makes up. */
+  const complete = () => {
+    if (all) return all; all = [...warnings, ...orderWarnings(d)].sort(byLine); if (states !== 2 || !(d.lost || d.notes.some(n => n.kind === 'stim') || options.stimulus)) return all; const by = new Map(); let found;
+    try { found = unknownSignals(program({ states: 4, faults: false })); } catch (e) { all.unshift({ line: e.line || 1, message: `4-state refuses this design, so 2-state may hide an x or z: ${e.message}` }); return all; }
+    unknown = found.map(s => s.path); for (const s of found) by.set(s.line, [...(by.get(s.line) || []), s.path]);
+    for (const [line, n] of by) all.push({ line, message: `${n.length > 4 ? `${n.slice(0, 4).join(', ')} and ${n.length - 4} more` : n.join(', ')} can be x or z in 4-state, where 2-state gives 0 or 1` }); return all.sort(byLine);
+  };
+  return { top: d.top, states, clock: p.clock, inputs: p.inputs, outputs: d.outputs.map(s => s.name), signals: p.signals, registers: p.signals.filter(s => s.reg), tree: d.tree, levels: p.levels, graph: p.g, level: p.level, gates: p.gates, depth: p.depth, get warnings() { return complete(); }, get unknown() { complete(); return unknown; }, quickWarnings: warnings, notes: d.notes, source, options, program };
 }

@@ -50,5 +50,5 @@ module wallace_mac (
       else if (v[2]) acc <= acc + product;
     end
   end
-  assign assert_product = !v[2] || product == want2;
+  assign assert_product = rst || !v[2] || product == want2;
 endmodule

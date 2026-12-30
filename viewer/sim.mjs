@@ -29,7 +29,7 @@ function configure(sim, batch, cycles) {
   if (p.plan.usesData) { const need = cycles * 2 * p.plan.bits.length * groups; if (!data || data.length < need) throw new RangeError(`this stimulus needs ${need} data words [cycle][value, unknown][input bit][word group]`); }
   const stim = new Uint32Array(Math.max(1, table.length + (data?.length || 0))); stim.set(table); if (data) stim.set(data, table.length);
   const u = { count, base, groups, lanes: asked, seed: (batch.seed ?? 1) >>> 0, t0: 0, cycles, lane: batch.lane ?? 0, tracebase, tracecount, data: table.length };
-  const size = { state: p.states.length * count, trace: cycles * k.probes.length * tracecount, stats: cycles * k.stats.length * 2, flags: k.channels.length ? (k.channels.length + cycles) * count : 0 };
+  const size = { state: p.states.length * count, trace: cycles * k.probes.length * tracecount, stats: cycles * k.stats.length * 2, flags: k.flagWords * count };
   return { u, size, stim, masks: faultMasks(p.sites.length, base, p.sites.length ? count : 0, batch.faults), faults };
 }
 
@@ -71,23 +71,26 @@ export async function runOnGpu(sim, batch, cycles, device) {
 }
 
 /** What a reader needs to know about a design, free of the graph, so that a worker can post it. */
-export const describe = ({ plan: k, program: p }) => ({ probes: k.probes.length, stats: k.stats.length, signals: k.signals, watch: k.watch, channels: k.channels.map(({ name, kind, line }) => ({ name, kind, line })), gates: p.gates, states: p.four ? 4 : 2 });
+export const describe = ({ plan: k, program: p }) => ({ probes: k.probes.length, stats: k.stats.length, signals: k.signals, watch: k.watch, channels: k.channels.map(({ name, kind, line, flag, unknown = -1 }) => ({ name, kind, line, flag, unknown })), flags: k.flags.map(({ kind, first, row }) => ({ kind, first, row })), gates: p.gates, states: p.four ? 4 : 2 });
 const result = (sim, c, b, cycles, backend, ms) => readRun(describe(sim), { u: c.u, buffers: b, cycles, backend, ms, faults: c.faults });
 /** Gives meaning to a run's buffers. A bit reads 0, 1, or with the unknown plane 2 for z and 3 for x. */
 export function readRun(k, { u, buffers: b, cycles, backend, ms, faults }) {
-  const P = k.probes, { tracebase, tracecount, count, base } = u, by = new Map(k.signals.map(s => [s.path, s])), C = k.channels.length;
+  const P = k.probes, { tracebase, tracecount, count, base } = u, by = new Map(k.signals.map(s => [s.path, s]));
   const word = (probe, group, t) => (probe < 0 ? ~probe : (b.trace[(t * P + (probe >> 1)) * tracecount + group] ^ -(probe & 1)));
   const bitAt = (probe, lane, t) => (probe < 0 ? ~probe : word(probe, (lane >> 5) - tracebase, t) >>> (lane & 31) & 1);
   const signal = q => { const s = typeof q === 'string' ? by.get(q) : q; if (!s) throw new RangeError(`no signal ${q}`); return s; };
   const bits = (q, lane, t) => { const s = signal(q), g = (lane >> 5) - tracebase; if (g < 0 || g >= tracecount) throw new RangeError(`lane ${lane} was not traced`); return s.v.map((v, i) => bitAt(v, lane, t) | bitAt(s.x[i], lane, t) << 1); };
-  const lanesOf = ch => { const r = []; for (let i = 0; i < count; i++) for (let w = b.flags[ch * count + i], j = 0; w; w >>>= 1, j++) if (w & 1) r.push((base + i) * 32 + j); return r; };
-  const firsts = () => { const m = new Map(); for (let t = 0; t < cycles; t++) for (let i = 0; i < count; i++) for (let w = b.flags[(C + t) * count + i], j = 0; w; w >>>= 1, j++) if (w & 1 && !m.has((base + i) * 32 + j)) m.set((base + i) * 32 + j, t); return m; };
+  const lanesOf = n => { const r = []; if (n >= 0) for (let i = 0; i < count; i++) for (let w = b.flags[k.flags[n].row * count + i], j = 0; w; w >>>= 1, j++) if (w & 1) r.push((base + i) * 32 + j); return r; };
+  const firstOf = n => new Map(lanesOf(n).map(l => { let t = 0; for (let q = 0; q < 32; q++) t += (b.flags[(k.flags[n].row + 1 + q) * count + (l >> 5) - base] >>> (l & 31) & 1) * 2 ** q; return [l, t]; }));
+  const firsts = () => { const m = new Map(); for (const c of k.channels) if (k.flags[c.flag].first) for (const [l, t] of firstOf(c.flag)) m.set(l, Math.min(t, m.get(l) ?? Infinity)); return m; };
   const lanes = count * 32, evals = k.gates * lanes * cycles;
   return {
     backend, u, lanes: Math.min(u.lanes, lanes), cycles, states: k.states, trace: b.trace, stats: b.stats, flags: b.flags, state: b.state, tracedLanes: [tracebase * 32, (tracebase + tracecount) * 32], signals: k.signals, bits,
     text: (q, lane, t) => bits(q, lane, t).map(n => '01zx'[n]).reverse().join(''),
     watch: k.watch, statistic: (path, t) => { const q = k.watch.find(r => r.path === path); if (!q) throw new RangeError(`${path} is not watched`); const ones = [], unknown = []; for (let i = 0; i < q.w; i++) { const j = (t * k.stats + q.offset + i) * 2; ones.push(b.stats[j]); unknown.push(b.stats[j + 1]); } return { ones, unknown }; },
-    channels: k.channels.map((q, i) => ({ name: q.name, kind: q.kind, line: q.line, lanes: () => lanesOf(i) })), firstEvents: firsts, faults,
+    channels: k.channels.map(q => ({ name: q.name, kind: q.kind, line: q.line,
+      /** Lanes it happened in, and the cycle it first happened in by lane. For an assertion that is x or z in lanes where it never fails: unknown() and firstUnknown(). */
+      lanes: () => lanesOf(q.flag), first: () => firstOf(q.flag), unknown: () => { const bad = new Set(lanesOf(q.flag)); return lanesOf(q.unknown).filter(l => !bad.has(l)); }, firstUnknown: () => firstOf(q.unknown) })), firstEvents: firsts, faults,
     telemetry: { ms, evaluations: evals, geps: evals / Math.max(ms, 1e-3) / 1e6, gates: k.gates },
   };
 }

@@ -12,6 +12,16 @@ for (const d of [...LANGUAGE, ...PRESETS, ...SEL2RTL]) for (const states of d.st
   const r = compare(d.source, { ...d, states }); same(r, 100); if (d.expect) assert.ok(d.expect(r), 'the design did not finish its work'); if (r.missing) t.diagnostic(`${r.missing} nets are not in Icarus's dump`);
 });
 
+// Icarus runs its events one by one, and IEEE 1364 leaves their order open. Every design that can differ for that reason says so.
+test('a block whose result hangs on the order of events is warned about', need, () => {
+  const T = 'always @* if (e) q = a;', sub = 'module sub(input [7:0] a, input e, output reg [7:0] q); always @* if (e) q = a; endmodule\n', go = (body, pre = '') => [2, 4].map(states => { const r = compare(`${pre}module t(input clk, input rst, input [7:0] a, input [2:0] s, output [7:0] z);\n// @stim rst random every 3\nreg [7:0] q; initial q = 3;${pre ? '' : ' assign z = q;'}\n${body}\nendmodule`, { states, lanes: [0, 5, 37], cycles: 80 }); return { differs: r.differences.length > 0, warned: r.net.warnings.filter(w => /may differ from Icarus/.test(w.message)) }; });
+  for (const [body, pre] of [['wire e = ~rst; ' + T], ['wire e = s[0] & s[1]; ' + T], ['wire f = s[0] ^ s[1]; wire e = f & s[2]; ' + T], ['reg e; always @(posedge clk or posedge rst) if (rst) e <= 0; else e <= s[0]; ' + T], ['wire e = s[0] & s[1]; always @(e or a) if (e) q = a;'], ['sub u(a, s[0] & s[1], z);', sub]])
+    for (const r of go(body, pre)) { assert.ok(r.differs, `${body} no longer differs`); assert.deepEqual(r.warned.map(w => w.line), [pre ? 1 : 4], body); }
+  for (const body of ['always @* q = q ^ a;', 'always @* if (s[0]) q = q + a;']) { const r = go(body); assert.ok(r.some(q => q.differs), body); for (const q of r) assert.match(q.warned[0].message, /reads q before writing it/); }
+  for (const [body, pre] of [['always @* if (s[0] & ~s[1]) q = a;'], ['wire e = rst; ' + T], ['wire [2:0] w; assign w = s; wire e = w[1]; ' + T], ['reg e; always @(posedge clk) e <= s[0]; ' + T], ["wire [7:0] d = a + 8'd1; always @* if (s[0]) q = d;"], ['always @* begin q = a; q[0] = q[1]; end'], ['sub u(a, s[0], z);', sub], ["always @* q = 8'h5;"], ['localparam K = 3; always @* q = K + 1;'], ['integer i; always @* begin q = 0; for (i = 0; i < 8; i = i + 1) q = q + a[i]; end']])
+    for (const r of go(body, pre)) { assert.ok(!r.differs, `${body} differs`); assert.deepEqual(r.warned, [], body); }
+});
+
 test('a single wrong bit is found and named', need, () => {
   const { source } = LANGUAGE.find(d => d.name === 'state machine'), r = compare(source, { states: 4, lanes: [3], cycles: 20, simulate: (sim, batch, cycles) => { const q = runOnCpu(sim, batch, cycles); q.trace[Math.floor(q.trace.length / 2)] ^= 8; return q; } });
   assert.ok(r.differences.length > 0); assert.match(r.differences[0], /^module t, signal \S+, cycle \d+, lane 3: ologic [01xz]+, iverilog [01xz]+$/);
