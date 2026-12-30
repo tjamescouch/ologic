@@ -19,5 +19,6 @@ steps 1 to 6 run in CI, where a missing Icarus Verilog or WebGPU adapter fails t
 ## failure modes
 
 - one differing bit fails the run, naming the module, signal, cycle, lane and both values.
-- a result that depends on the order of Icarus Verilog's events: a latch whose enable comes through a wire, or an `always @*` block that reads its own variable before writing it, can differ in `0` and `1` bits, in both modes [unclear: should ologic refuse these, warn that they can differ, or match Icarus? today it warns only that the variable keeps its old value]
+- a latch whose enable comes through a wire, or an `always @*` block that reads its own variable before writing it, matches Icarus Verilog in both modes [not-implemented: `0` and `1` bits can differ, because Icarus Verilog's result depends on the order of its events]
+- until those cases match, a design with one gets a warning that names the line and says results may differ from Icarus Verilog [not-implemented: the warning says only that the variable keeps its old value]
 - an index wider than `32` bits: Icarus Verilog uses its low `32` bits; ologic uses all of them, so a read past the vector is `x`.

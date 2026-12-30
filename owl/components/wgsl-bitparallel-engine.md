@@ -21,7 +21,8 @@ runs a levelized netlist in up to `65,536` lanes at once on WebGPU, or on the CP
 - hold each bit of each named signal at `0` and at `1`, clocks, integers and memories excepted: one fault to a lane, the same stimulus in every lane, and one fault-free lane in every `32`
 - report a fault as detected when a top-level output differs from the fault-free lane and both values are known, and as possible when it only makes an output unknown
 - cover every fault of a design in one campaign [partial: a run holds `63,488` faults; the rest are counted and reported as not simulated]
-- fail a lane at the first cycle where a 1-bit signal named `assert_…` is `0` [unclear: in 4-state, should an assertion that is `x` fail, or be reported apart? today it passes silently]
+- fail a lane at the first cycle where a 1-bit signal named `assert_…` is `0`
+- report an assertion that is `x` in `4-state` apart, as unknown, with its lane and first cycle: neither a pass nor a failure, and a run with unknowns is never reported as clean [not-implemented: an `x` assertion passes silently]
 
 ## interfaces
 
