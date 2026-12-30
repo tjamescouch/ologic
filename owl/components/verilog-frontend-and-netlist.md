@@ -1,26 +1,38 @@
 # verilog-frontend-and-netlist
 
-synthesizable IEEE 1364-2005 Verilog parser, multi-file include resolver, hierarchy flattener, and topological gate-and-word DAG levelizer for branch-free GPGPU execution.
+compiles synthesizable IEEE 1364-2005 Verilog and its include files into one flattened, levelized gate graph, or refuses it by name and line.
 
 ## state
 
-- parsed design: module ports, parameter bindings, wire and `reg` bit-widths (signed and unsigned vectors), continuous `assign` expressions, combinational `always @(*)` blocks, clocked `always @(posedge clk)` / `negedge` state elements with optional asynchronous resets, and unpacked register-expanded memory arrays [partial: each design is driven by a single synchronous clock domain; secondary clocks are refused by name]
-- levelized netlist: combinational nodes partitioned by topological depth (`level 0 .. L-1`) so every node within a depth level evaluates independently in parallel, paired with a next-state register transition vector
+- parsed design: modules, ports, parameters, signed and unsigned vectors, nets, `reg` variables and memories
+- levelized netlist: gates grouped by depth, so that the gates of one level depend only on lower levels, and the next value of every register
 
 ## capabilities
 
-- parse synthesizable Verilog-2005 modules (including multi-file `` `include `` headers, multi-module instantiations, `generate` blocks, functions, bitwise/arithmetic/shift/ternary operators, concatenations, part-selects, and `case`/`if-else` trees) directly in the browser and Node CLI with zero backend compiler
-- ingest `sel2rtl`-emitted Verilog modules and lookup-table `.vh` includes (including the `6x6` checkerboard Ising spin-glass annealer, fixed-point filters, and MPC/QP datapaths) unmodified across both the CLI and the browser page
-- detect combinational feedback loops at compile time and refuse them with a named loop diagnostic listing the exact signal cycle
-- pack multi-bit buses and bit-sliced primitives into Structure-of-Arrays (`SoA`) 32-bit word layouts aligned for coalesced WebGPU storage-buffer reads
-- partition multiple asynchronous or rationally related clock domains and lower synchronous `DP16KD` block-RAM arrays directly to indexed GPU word storage without unrolling memory words into combinational multiplexer trees [not-implemented: multi-clock domain and synchronous DP16KD block-RAM array lowering in bit-parallel WGSL]
+- accept, in the browser and in the Node CLI:
+  - structure: module hierarchy, parameters, instance arrays, `generate` `for`, `if` and `case`, functions, tasks, hierarchical reads, gate primitives, and `` `include ``, `` `define `` and `` `ifdef ``
+  - logic: every Verilog-2005 operator on signed and unsigned vectors, part-selects, concatenation, `case`, `casez`, `casex`, loops that unroll at compile time, and `**` with a constant exponent or base 2
+  - storage: `always @(posedge)` and `@(negedge)` registers, asynchronous resets to a constant, latches, memories, `initial` values, tri-state and multiply driven nets
+- compile `sel2rtl`'s Verilog and its lookup-table includes unmodified
+- refuse, naming the construct:
+  - clocks: a second clock, and a clock made by logic or by a register
+  - timing: `#` delays, except inside a nonblocking assignment to a register, where the delay is ignored with a warning; event controls inside a procedure; `specify`; `wait`; `fork`; `forever`
+  - processes: an incomplete sensitivity list, an asynchronous reset to a value that is not constant, `=` and `<=` mixed on one variable, and a loop whose end depends on a signal
+  - types and primitives: `real`, `time`, `event`, `trireg`, user-defined primitives, transistor switches, drive strengths, `defparam`, `force` and `disable`
+  - system calls: `$readmemh`, `$readmemb`, `$random` and `$time`; `$display` and its kind are ignored with a warning
+- refuse a combinational loop, listing the signals on it in order; a ripple through the bits of one vector is not a loop
+- hold up to 262,144 signal bits in a design [partial: one 131,072-bit shift register overflows the compiler's stack and is refused with no line or name; 120,000 bits compile]
+- show every signal of a design in traces and in the oracle comparison [partial: a memory over 4,096 bits is simulated but left out, without a warning]
+- simulate several asynchronous or rationally related clock domains in one design [not-implemented: every register runs from one clock]
+- simulate synchronous `DP16KD` block RAM as indexed memory in the GPU, not as registers behind multiplexers [not-implemented: every memory bit is a register]
 
 ## interfaces
 
 exposes:
-- Verilog-to-levelized-netlist compiler accepting primary source, optional companion `` `include `` file map, top-module override, parameter overrides, and `2-state` / `4-state` selection, or throwing a file- and line-numbered diagnostic
+- a compiler that takes Verilog source, include files, a top module, parameter values and `2-state` or `4-state`, and returns a levelized netlist with its warnings [partial: the CLI accepts `--states 3` and runs it as 2-state]
 
 ## invariants
 
-- topological level assignment guarantees every input of a node at level `k` lies strictly in primary inputs, current-cycle flip-flop outputs, or combinational levels `< k`
-- unsupported event-driven or unsynthesizable constructs (such as intra-assignment `#` delays outside clocked NBAs, secondary clocks, or `real` variables) raise a line-numbered refusal naming the file and construct rather than mis-simulating
+- every input of a gate at level `k` is a primary input, a register's current value, or a gate below level `k`
+- every refusal names its line; an error inside an include file names the file and the line of its `` `include ``
+- a construct outside the accepted subset is refused, never simulated wrongly [partial: the event-order cases in [differential-verification](../behaviors/differential-verification.md) compile and can differ from Icarus Verilog]

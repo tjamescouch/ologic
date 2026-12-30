@@ -1,14 +1,23 @@
 # differential-verification
 
-continuous oracle verification holding every Verilog operator, 4-state transition, sequential register update, and parallel WGSL bit-lane bit-exact against Icarus Verilog (`iverilog`), `owaveform`, and CPU reference execution.
+how the simulator is held, bit for bit, to Icarus Verilog 13.0, to `owaveform`, and to itself on another backend.
 
 ## flow
 
-1. unit suites verify topological DAG levelization, combinational loop refusal, multi-file `` `include `` resolution, signed and unsigned arithmetic, part-selects, `4-state` `X/Z` propagation, `generate` elaboration, `< 50 ms` warm WGSL emission across presets, and VCD round-tripping across combinational, sequential, FSM, memory, tri-state, and `17` `sel2rtl`-emitted designs.
-2. differential fuzz and corpus suites simulate randomized multi-seed designs, built-in presets, and `sel2rtl` designs across both [wgsl-bitparallel-engine](../components/wgsl-bitparallel-engine.md) (`2-state` and `4-state`) and Icarus Verilog (`iverilog` + `vvp`), asserting `0` bit mismatches on every probed wire and register at every clock cycle, with secondary 4-state cross-checks against `owaveform`.
-3. multi-lane isolation checks assert that lane `k` (`0 <= k < 65536`) packed at `u32` bit offset `k % 32` produces an identical bit trace regardless of concurrent stimulus vectors or stuck-at fault masks in neighboring bit-lanes.
-4. headless Chrome WebGPU and UI suites boot `viewer/index.html`, verify zero console errors, test WebGPU-vs-CPU bit parity, switch presets, open multi-file designs with includes, run parallel ensemble and stuck-at fault sweeps, inspect ARIA signal attributes, and verify `.vcd` export and re-import.
+1. Icarus Verilog runs the same design with the same stimulus, and every bit of every traced signal is compared at every cycle, just before the rising edge:
+   - `40` designs: `17` that each exercise a part of the language, the `7` preset files and `16` from `sel2rtl`, in `2` or `3` lanes for `24` to `400` cycles
+   - `600` random modules on every run, `400` in `4-state` and `200` in `2-state`, in lanes `0` and `33` for `16` cycles
+2. `2-state` is compared with registers that start at `0` in both simulators. the `7` designs that make `x` or `z` are compared in `4-state` only.
+3. at least `14` stuck-at faults are compared with the same faults built into the circuit and run in Icarus Verilog: the same outputs and the same cycle of detection.
+4. WebGPU is compared with the CPU, word for word, on at least `27` designs in headless Chrome.
+5. lanes are compared with the same lanes run alone, and beside neighbors given different stimulus.
+6. the page is driven in headless Chrome with and without WebGPU: presets, edits, refusals, include files, sweeps, faults, shared addresses and a `.vcd` export read back.
+7. where a checkout of `owaveform` is present, its own kernel simulates the designs it accepts, compared with `z` read as `x`, and its reader opens the exported `.vcd` files.
+
+steps 1 to 6 run in CI, where a missing Icarus Verilog or WebGPU adapter fails the run.
 
 ## failure modes
 
-- single-bit oracle divergence: test suite fails immediately reporting the module, signal path, clock cycle, lane index, simulated bit value, and `iverilog` reference bit value.
+- one differing bit fails the run, naming the module, signal, cycle, lane and both values.
+- a result that depends on the order of Icarus Verilog's events: a latch whose enable comes through a wire, or an `always @*` block that reads its own variable before writing it, can differ in `0` and `1` bits, in both modes [unclear: should ologic refuse these, warn that they can differ, or match Icarus? today it warns only that the variable keeps its old value]
+- an index wider than `32` bits: Icarus Verilog uses its low `32` bits; ologic uses all of them, so a read past the vector is `x`.

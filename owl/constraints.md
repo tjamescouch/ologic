@@ -1,18 +1,22 @@
 # constraints
 
-## gpgpu architecture & convergence with `owaveform`
+## engine
 
-- compile synchronous digital logic into topologically levelized, branch-free WebGPU WGSL compute shaders using Structure-of-Arrays (`SoA`) bit-sliced `u32` word planes (`32` independent simulation lanes per `u32` instruction)
-- support both high-throughput `2-state` (`0/1`) ensemble and fault sweeps and IEEE-faithful `4-state` (`0/1/X/Z`) dual-plane verification, defaulting to `WebGPU` with a manual override for `CPU` benchmarking
-- accept `sel2rtl`-emitted Verilog modules and `` `include `` header companions without hand-editing
-- keep the bit-parallel compiler and WGSL execution engine DOM-free so it embeds cleanly as the GPGPU bit-parallel sweep and stuck-at fault execution engine inside `owaveform` [deprecated: standalone waveform UI scheduled to merge into owaveform's unified hardware workbench once WebGPU sweep & fault lanes are integrated there]
+- compile to WebGPU WGSL compute shaders whose combinational logic is levelized, branch-free and bit-sliced, `32` lanes to a `u32`, in Structure-of-Arrays buffers.
+- run many cycles in one GPU submission, and split a run only when it passes `4 × 10^9` gate evaluations of `32` lanes each, so that the driver does not stop it.
+- default to WebGPU, with the CPU as a manual choice for comparison.
+- keep the compiler and the engine free of the DOM, so that they embed in `owaveform` as its sweep and fault engine.
 
-## zero-backend browser instrument
+## page
 
-- run `viewer/` as pure static ES modules (`HTML`, `.mjs`, Web Workers, and WebGPU) on static hosting with zero backend server and zero bundler dependencies
-- maintain the monochrome high-contrast bench-instrument aesthetic with semantic ARIA attributes across signals, module scopes, cursors, and fault rows
+- serve `viewer/` as static ES modules from any static host: no server, bundler or runtime dependency.
+- keep the monochrome, high-contrast look of a bench instrument.
 
-## verification & layout
+## verification
 
-- hold simulated traces bit-exact (`0` bit mismatches) against Icarus Verilog (`iverilog`) in CI across both `2-state` and `4-state` modes
-- keep top-level repository minimal (`owl/`, `src/`, `viewer/`, `tests/`, `examples/`, `docs/`, `README.md`, `LICENSE`), licensed under MIT
+- hold every simulated bit to Icarus Verilog in CI, as [differential-verification](behaviors/differential-verification.md) says.
+
+## repository
+
+- keep the top level to `owl/`, `src/`, `viewer/`, `tests/`, `examples/`, `docs/`, `README.md` and `LICENSE`.
+- license under MIT.
