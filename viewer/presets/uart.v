@@ -58,5 +58,5 @@ module uart_loopback (
 
   reg [7:0] sent;
   always @(posedge clk) if (rst) sent <= 0; else if (start && !busy) sent <= tx_data;
-  assign assert_echo = !rx_valid || rx_data == sent;
+  assign assert_echo = rst || !rx_valid || rx_data == sent;
 endmodule

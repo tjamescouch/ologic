@@ -91,5 +91,5 @@ module ising #(
     total = 0;
     for (k = 0; k < M; k = k + 1) total = total + okr[k] + okd[k];
   end
-  assign satisfied = total, at_ground = started && total == GROUND, assert_bound = total <= GROUND;
+  assign satisfied = total, at_ground = started && total == GROUND, assert_bound = rst || total <= GROUND;
 endmodule

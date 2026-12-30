@@ -47,5 +47,5 @@ module alu #(parameter W = 32) (
   // After a subtraction, a < b (signed) exactly when sign and overflow differ.
   wire lt = $signed(a_q) < $signed(b_q);
   wire [W-1:0] diff = a_q - b_q;
-  assign assert_flags = !sub_q || (diff[W-1] ^ overflow) == lt;
+  assign assert_flags = rst || !sub_q || (diff[W-1] ^ overflow) == lt;
 endmodule

@@ -79,7 +79,7 @@ export function elaborate(source, top, options = {}) {
     throw new Error(`size: ${e.k}`);
   };
   const net = (b, X) => X.env ? X.env.get(b) : [g.leaf(NET, b, 0), four ? g.leaf(NET, b, 1) : 0];
-  const bitsOf = (ids, X) => { const v = [], x = []; for (const b of ids) { const r = b < 0 ? (four ? [1, 1] : [0, 0]) : net(b, X); v.push(r[0]); x.push(r[1]); } return { v, x }; };
+  const bitsOf = (ids, X) => { const v = [], x = []; for (const b of ids) { if (b < 0) W.lost = true; const r = b < 0 ? (four ? [1, 1] : [0, 0]) : net(b, X); v.push(r[0]); x.push(r[1]); } return { v, x }; };
   /** Value of an index expression with its sign, as { r, signed, n: number when constant and known, or null }. */
   const index = (e, X) => { const t = size(e, X.scope), r = value(e, t.w, t.signed, X); return { r, signed: t.signed, n: isKnown(r) ? Number(W.signed(r, t.signed)) : null, x: isConst(r) && !isKnown(r) }; };
   /** Node that is 1 where index i equals the known integer n. */
@@ -88,7 +88,7 @@ export function elaborate(source, top, options = {}) {
   /** Reads count bits whose lowest position is offset(index): a mux tree over every position the index can reach. */
   const gather = (i, n, unit, count, at) => {
     // at(index value) gives the ids or nodes of that choice; n choices starting at index value `unit`
-    const w = i.r.v.length, k = Math.max(1, Math.ceil(Math.log2(n))), leaves = [], miss = four ? [1, 1] : [0, 0]; let r = i.r;
+    const w = i.r.v.length, k = Math.max(1, Math.ceil(Math.log2(n))), leaves = [], miss = four ? [1, 1] : [0, 0]; let r = i.r; if (n !== 1 << k) W.lost = true;
     if (unit !== 0) { const wide = Math.max(w + 1, k + 2); r = W.sub(W.extend(i.r, wide, i.signed), W.number(BigInt(unit), wide)); } else if (i.signed) r = W.extend(i.r, Math.max(w, k + 1), true); else r = W.extend(i.r, Math.max(w, k), false);
     for (let j = 0; j < 1 << k; j++) leaves.push(j < n ? at(unit + j) : null);
     const bad = g.or(W.anyX(i.r), W.any(r.v.slice(k))), out = { v: [], x: [] }, sel = r.v.slice(0, k);
@@ -115,7 +115,7 @@ export function elaborate(source, top, options = {}) {
     const sel = sels[from]; if (sels.length > from + 1) fail(`too many selects on ${s.name}`, e.line);
     const all = () => word || bitsOf(range(s.base, s.w), X); if (!sel) return all();
     if (s.scalar) fail(`${s.name} is one bit wide and cannot be selected from`, e.line);
-    const take = ps => { if (word) return { v: ps.map(q => q >= 0 && q < s.w ? word.v[q] : four ? 1 : 0), x: ps.map(q => q >= 0 && q < s.w ? word.x[q] : four ? 1 : 0) }; return bitsOf(ps.map(q => q >= 0 && q < s.w ? s.base + q : -1), X); };
+    const take = ps => { if (ps.some(q => q < 0 || q >= s.w)) W.lost = true; if (word) return { v: ps.map(q => q >= 0 && q < s.w ? word.v[q] : four ? 1 : 0), x: ps.map(q => q >= 0 && q < s.w ? word.x[q] : four ? 1 : 0) }; return bitsOf(ps.map(q => q >= 0 && q < s.w ? s.base + q : -1), X); };
     if (sel.t === ':') { const a = integer(sel.a, X.scope, 'a part-select bound', e.line), b = integer(sel.b, X.scope, 'a part-select bound', e.line), pa = position(s, a), pb = position(s, b); if (pa < pb) fail(`the part-select [${a}:${b}] runs against the declared range of ${s.name}`, e.line); return take(range(pb, pa - pb + 1)); }
     const n = sel.t === 'i' ? 1 : wideOf(sel, X.scope), i = index(sel.a, X); if (i.x) return W.unknown(n);
     const low = q => { const a = sel.t === '-:' ? q - n + 1 : q, b = sel.t === '+:' ? q + n - 1 : q; return Math.min(position(s, a), position(s, b)); };
@@ -206,12 +206,15 @@ export function elaborate(source, top, options = {}) {
   };
 
   // ---- Procedures ----------------------------------------------------------------------------------------------------
+  let holding = 0;    // above 0 while a branch that does not assign a variable passes its old value on, which is not a read
   const merge = (P, cond, branches) => {
+    holding++;
     // branches: [{env, nba}], cond.length + 1 of them; the first whose condition holds wins, the last is the default
     for (const which of ['env', 'nba']) {
       const target = P[which], keys = new Set(); for (const b of branches) for (const k of b[which].m.keys()) keys.add(k);
       for (const k of keys) { let [v, x] = branches.at(-1)[which].get(k); for (let i = cond.length - 1; i >= 0; i--) { const r = branches[i][which].get(k); v = g.mux(cond[i], r[0], v); x = g.mux(cond[i], r[1], x); } target.set(k, v, x); }
     }
+    holding--;
   };
   const fork = P => ({ ...P, env: new Env(P.env), nba: new Env(P.nba) });
   const absorb = (P, q) => { for (const which of ['env', 'nba']) for (const [k, r] of q[which].m) P[which].set(k, ...r); };
@@ -236,7 +239,7 @@ export function elaborate(source, top, options = {}) {
       if (nb && t.s.local) fail(`${t.s.name} is local to a function or task and needs "="`, line);
       if (!t.s.local) { const mode = P.modes.get(t.s) ?? nb; if (mode !== nb) refuse(`mixing = and <= on ${t.s.name}`, line, 'the order of the two writes would matter'); P.modes.set(t.s, nb); }
       const env = nb ? P.nba : P.env;
-      for (const { cond, ids } of t.places) ids.forEach((b, i) => { if (b < 0) return; const v = r.v[at + i], x = r.x[at + i]; if (!t.s.local) P.writes?.add(b); if (cond === 1) env.set(b, v, x); else { const o = env.get(b); env.set(b, g.mux(cond, v, o[0]), g.mux(cond, x, o[1])); } });
+      for (const { cond, ids } of t.places) ids.forEach((b, i) => { if (b < 0) return; const v = r.v[at + i], x = r.x[at + i]; if (!t.s.local) P.writes?.add(b); if (cond === 1) env.set(b, v, x); else { holding++; const o = env.get(b); holding--; env.set(b, g.mux(cond, v, o[0]), g.mux(cond, x, o[1])); } });
       at += t.w;
     }
   };
@@ -281,12 +284,12 @@ export function elaborate(source, top, options = {}) {
     const lowBits = e.v.findLastIndex((v, i) => v !== 0 || e.x[i] !== 0) + 1;
     if (!wild && lowBits <= 12 && items.length > 2 && labels.every(ls => ls.every(isKnown))) {    // a table: a balanced tree on the selector's bits, not a chain
       const n = 1 << lowBits, slot = new Int32Array(n).fill(items.length); for (let i = items.length - 1; i >= 0; i--) for (const l of labels[i]) { const k = toBig(l.v); if (k < BigInt(n)) slot[Number(k)] = i; }
-      const used = new Set(slot), branches = items.map((i, j) => used.has(j) ? run(i.body) : null); branches.push(run(other?.body)); const bad = W.anyX(e), sel = e.v.slice(0, lowBits);
+      const used = new Set(slot), branches = items.map((i, j) => used.has(j) ? run(i.body) : null); branches.push(run(other?.body)); const bad = W.anyX(e), sel = e.v.slice(0, lowBits); holding++;
       for (const which of ['env', 'nba']) {
         const keys = new Set(); for (const b of branches) if (b) for (const k of b[which].m.keys()) keys.add(k);
         for (const k of keys) { const r = branches.map(b => b && b[which].get(k)), d = r.at(-1), pick = p => g.mux(bad, d[p], W.select(sel, Array.from(slot, j => r[j][p]))); P[which].set(k, pick(0), pick(1)); }
       }
-      return;
+      holding--; return;
     }
     const conds = labels.map(ls => W.any(ls.map(l => {
       if (!four && l.x.some((x, i) => x === 1 && (!wild || (l.v[i] && s.kind === 'casez')))) { warn(s.line, 'a case label with x never matches in 2-state mode'); return 0; }
@@ -314,14 +317,14 @@ export function elaborate(source, top, options = {}) {
   const claim = (b, p, what, line) => { if (kind[b]) { const s = signals[owner[b]]; fail(`${s.path} is driven from two always blocks`, line); } kind[b] = p; };
   const always = (it, scope) => {
     const edges = it.sens && it.sens.filter(s => s.edge); if (edges?.length && edges.length !== it.sens.length) refuse('mixing edges and levels in one sensitivity list', it.line);
-    const id = procs.length + 1, reads = new Set(), P = { scope, modes: new Map(), writes: new Set(), kind: edges?.length ? 'ff' : 'comb' };
+    const id = procs.length + 1, reads = new Set(), asked = new Set(), P = { scope, modes: new Map(), writes: new Set(), kind: edges?.length ? 'ff' : 'comb' };
     if (!edges?.length) {
-      const own = b => { reads.add(b); return [g.leaf(SELF, b, id * 2), four ? g.leaf(SELF, b, id * 2 + 1) : 0]; }, old = b => [g.leaf(SELF, b, id * 2), four ? g.leaf(SELF, b, id * 2 + 1) : 0];
+      const own = b => { reads.add(b); if (!holding) asked.add(b); return [g.leaf(SELF, b, id * 2), four ? g.leaf(SELF, b, id * 2 + 1) : 0]; }, old = b => [g.leaf(SELF, b, id * 2), four ? g.leaf(SELF, b, id * 2 + 1) : 0];
       P.env = new Env(null, own); P.nba = new Env(null, old); exec(it.body, P); const sens = [...reads].filter(b => !P.writes.has(b));
       let wake = [...new Set([...reads].map(b => signals[owner[b]]))].filter(s => !s.dims.length && !s.local).flatMap(s => range(s.base, s.w)).filter(b => !P.writes.has(b)); for (const b of sens) if (signals[owner[b]].dims.length) wake.push(b);    // @* waits for whole vectors, not for the bits it reads
       if (it.sens) { const have = new Set(it.sens.flatMap(s => { const r = new Set(), X = { scope, env: new Env(null, b => (r.add(b), [g.leaf(NET, b, 0), four ? g.leaf(NET, b, 1) : 0])) }; selfValue(s.e, X); return [...r]; })), miss = sens.filter(b => !have.has(b)); if (miss.length) refuse('an incomplete sensitivity list', it.line, `it reads ${[...new Set(miss.map(b => signals[owner[b]].name))].slice(0, 4).join(', ')} without waiting for it; use always @*`); wake = [...have]; }
-      if (!sens.length) warn(it.line, 'this always block reads nothing, so in Verilog it never runs');
-      procs.push({ id, kind: 'comb', line: it.line, sens: wake, own: it.sens ? [] : [...reads].filter(b => P.writes.has(b)), writes: [...P.writes] }); for (const b of P.writes) { claim(b, 2, 'always', it.line); const r = (P.modes.get(signals[owner[b]]) ? P.nba : P.env).get(b); drivers[b] = [[r[0], r[1]]]; bitProc[b] = id; }
+      const self = [...asked].filter(b => P.writes.has(b)); if (!wake.length && !self.length) { warn(it.line, 'this always block reads nothing, so in Verilog it never runs'); W.lost = true; }
+      procs.push({ id, kind: 'comb', line: it.line, sens: wake, own: it.sens ? [] : [...reads].filter(b => P.writes.has(b)), self, writes: [...P.writes] }); for (const b of P.writes) { claim(b, 2, 'always', it.line); const r = (P.modes.get(signals[owner[b]]) ? P.nba : P.env).get(b); drivers[b] = [[r[0], r[1]]]; bitProc[b] = id; }
       return;
     }
     // Clocked. With more than one edge, the ones tested first in the body are asynchronous sets and resets.
@@ -336,7 +339,7 @@ export function elaborate(source, top, options = {}) {
       const set = new Map(); for (const b of R.writes) { const r = (R.modes.get(signals[owner[b]]) ? R.nba : R.env).get(b); if (r[0] > 1 || r[1] > 1) refuse(`an asynchronous reset of ${signals[owner[b]].name} to a value that is not constant`, s.line); set.set(b, r); }
       asyncs.push({ cond: W.truth(selfValue(s.c, { scope })).t, set });
     }
-    P.env = new Env(null, base); P.nba = new Env(null, base); exec(body, P); const { edge, node } = clocks[0], proc = { id, kind: 'ff', edge, clock: node, line: it.line, writes: [...P.writes], next: new Map(), modes: P.modes }; procs.push(proc);
+    P.env = new Env(null, base); P.nba = new Env(null, base); exec(body, P); const { edge, node } = clocks[0], proc = { id, kind: 'ff', edge, clock: node, async: asyncs.length > 0, line: it.line, writes: [...P.writes], next: new Map(), modes: P.modes }; procs.push(proc);
     for (const b of P.writes) {
       claim(b, 3, 'always', it.line); proc.next.set(b, (P.modes.get(signals[owner[b]]) ? P.nba : P.env).get(b)); bitProc[b] = id; let v = g.leaf(Q, b, 0), x = four ? g.leaf(Q, b, 1) : 0;
       for (const a of asyncs.slice().reverse()) { const r = a.set.get(b); if (r) { v = g.mux(a.cond, r[0], v); x = g.mux(a.cond, r[1], x); } } drivers[b] = [[v, x]];
@@ -425,19 +428,19 @@ export function elaborate(source, top, options = {}) {
   for (let b = 0; b < count; b++) {
     const s = signals[owner[b]]; if (s.local) continue; const ds = drivers[b] || [];
     if (kind[b] >= 2 || alias[b] !== undefined) { resolved[b] = ds[0]; continue; }
-    if (s.reg) { resolved[b] = init.get(b) || (four ? [1, 1] : [0, 0]); continue; }
+    if (s.reg) { if (!init.has(b)) W.lost = true; resolved[b] = init.get(b) || (four ? [1, 1] : [0, 0]); continue; }
     if (inputBit.has(b)) { if (ds.length && s.dir === 'input') fail(`the input ${s.name} is driven inside the design`, s.line); if (s.dir === 'inout') ds.push('in'); else { resolved[b] = null; continue; } }
     const type = net4(b), pull = pulls[b] ?? (type === 'tri1' ? 1 : type === 'tri0' ? 0 : null); if (type === 'supply0' || type === 'supply1') { resolved[b] = [type === 'supply1' ? 1 : 0, 0]; continue; }
     let r = null; for (const d of ds) { if (d === 'in') continue; if (!r) { r = d; continue; } r = resolvePair(r, d, type); }
     if (ds.includes('in')) { resolved[b] = { inout: r || (four ? [0, 1] : [0, 0]), meet: d => resolvePair(r || (four ? [0, 1] : [0, 0]), d, type), pull }; continue; }
-    r ||= four ? [0, 1] : [0, 0]; if (pull !== null) { if (four) { const z = g.and(g.not(r[0]), r[1]); r = [g.mux(z, pull, r[0]), g.mux(z, 0, r[1])]; } else if (!ds.length) r = [pull, 0]; } resolved[b] = r;
+    if (!r && pull === null) W.lost = true; r ||= four ? [0, 1] : [0, 0]; if (pull !== null) { if (four) { const z = g.and(g.not(r[0]), r[1]); r = [g.mux(z, pull, r[0]), g.mux(z, 0, r[1])]; } else if (!ds.length) r = [pull, 0]; } resolved[b] = r;
   }
   function resolvePair(a, b, type) {
     if (type === 'wand' || type === 'triand' || type === 'wor' || type === 'trior') { const A = { v: [a[0]], x: [a[1]] }, B = { v: [b[0]], x: [b[1]] }, q = type.endsWith('and') ? W.and(A, B) : W.or(A, B); if (!four) return [q.v[0], 0]; const za = g.and(g.not(a[0]), a[1]), zb = g.and(g.not(b[0]), b[1]); return [g.mux(za, b[0], g.mux(zb, a[0], q.v[0])), g.mux(za, b[1], g.mux(zb, a[1], q.x[0]))]; }
-    if (!four) return [g.or(a[0], b[0]), 0];
+    if (!four) { W.lost = true; return [g.or(a[0], b[0]), 0]; }
     const za = g.and(g.not(a[0]), a[1]), zb = g.and(g.not(b[0]), b[1]), same = g.and(g.not(g.xor(a[0], b[0])), g.not(g.xor(a[1], b[1]))); return [g.mux(za, b[0], g.mux(zb, a[0], g.mux(same, a[0], 1))), g.mux(za, b[1], g.mux(zb, a[1], g.mux(same, a[1], 1)))];
   }
   for (const s of signals) if (!s.local) { let sc = s.scope; while (sc && !nodeOf(sc)) sc = sc.parent; nodeOf(sc)?.signals.push(s); }
   function nodeOf(sc) { if (!nodeOf.map) { nodeOf.map = new Map(); const visit = n => { nodeOf.map.set(n.scope, n); n.children.forEach(visit); }; tree.forEach(visit); } return nodeOf.map.get(sc); }
-  return { top: name, four, raw: g, signals, owner, kind, resolved, procs, bitProc, init, inputs, outputs: ports.filter(s => s.dir !== 'input'), ports, tree: tree[0], notes, warnings, multi: b => (drivers[b] || []).length > 1 };
+  return { top: name, four, raw: g, signals, owner, kind, resolved, procs, bitProc, init, inputs, outputs: ports.filter(s => s.dir !== 'input'), ports, tree: tree[0], notes, warnings, lost: W.lost, multi: b => (drivers[b] || []).length > 1 };
 }

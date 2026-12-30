@@ -20,9 +20,9 @@ a missing Icarus Verilog or WebGPU adapter fails the CI run.
 ## failure modes
 
 - one differing bit fails the run, naming the module, signal, cycle, lane and both values.
-- these match Icarus Verilog in both modes [not-implemented: `0` and `1` bits can differ]:
-  - a latch whose enable comes through a wire, or from a register with an asynchronous reset
-  - an `always @*` block that reads its own variable before writing it
-  - an `always @*` block that reads nothing, which never runs in Icarus Verilog [partial: matches in `4-state`; in `2-state` ologic runs it]
-- until those cases match, a design with one gets a warning that names the line and says results may differ from Icarus Verilog [not-implemented: a latch or a block that reads itself is warned about only as keeping its old value, and a block that reads nothing only as never running in Verilog]
+- these match Icarus Verilog in both modes:
+  - a latch whose enable comes through a wire, or from a register with an asynchronous reset [not-implemented: `0` and `1` bits can differ]
+  - an `always @*` block that reads its own variable before writing it [not-implemented: `0` and `1` bits can differ]
+  - an `always @*` block that reads nothing, which never runs in Icarus Verilog
+- until those cases match, a design with one gets a warning that names the line and says results may differ from Icarus Verilog
 - an index wider than `32` bits reads the same bit as Icarus Verilog, which uses its low `32` bits [not-implemented: ologic uses every bit, so it reads `x` in `4-state` and `0` in `2-state`]
