@@ -35,7 +35,7 @@ jobs:
           fi
           echo "/opt/iverilog-13.0/bin" >> "$GITHUB_PATH"
       - name: Engine, Icarus Verilog and random modules
-        run: node --test tests/engine.test.mjs tests/icarus.test.mjs tests/fuzz*.test.mjs
+        run: node --test tests/engine.test.mjs tests/icarus.test.mjs tests/lanes.test.mjs tests/fuzz*.test.mjs
       - name: WebGPU and the page, in Chrome
         run: node --test --test-concurrency=1 tests/webgpu.test.mjs tests/browser.test.mjs
         env:
