@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { dirname, join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runOnCpu, faultReport } from '../viewer/sim.mjs';
+import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runOnCpu, runFaults } from '../viewer/sim.mjs';
 import { includes } from '../viewer/parse.mjs';
 import { writeVcd } from '../viewer/vcd.mjs';
 
@@ -31,9 +31,9 @@ if (command === 'serve') {
     const states = whole('states', 2, 4), cycles = whole('cycles', 1, 1e6), lanes = whole('lanes', 1, 65536), lane = whole('lane', 0, 65535), seed = whole('seed', 0, 4294967295), options = { states, stimulus: pairs(o.set), files, params: pairs(o.param) }, net = compileVerilogToNetlist(source, o.top, options);
     if (command === 'wgsl') process.stdout.write(emitWGSLSimulator(net, options).code);
     else {
-      for (const w of net.warnings) console.error(`${path}:${w.line}: ${w.message}`); const faults = command === 'faults', sim = compileSimulator(net, { ...options, faults }), run = runOnCpu(sim, { lanes: Math.max(lanes, lane + 1), seed, traceGroup: lane >> 5 }, cycles), t = run.telemetry;
+      for (const w of net.warnings) console.error(`${path}:${w.line}: ${w.message}`); const faults = command === 'faults', sim = compileSimulator(net, { ...options, faults }), batch = { lanes: Math.max(lanes, lane + 1), seed, traceGroup: lane >> 5, trace: !!o.vcd }, done = faults ? await runFaults(sim, batch, cycles) : null, run = done?.run ?? runOnCpu(sim, batch, cycles), t = run.telemetry;
       console.log(`${net.top}: ${sim.program.gates} gates in ${sim.program.depth} levels; ${run.lanes} lanes x ${cycles} cycles in ${t.ms.toFixed(1)} ms, ${t.geps.toFixed(1)} billion gate evaluations a second`);
-      if (faults) { const r = faultReport(sim, run); console.log(`${r.detected} of ${r.total} stuck-at faults detected (${(r.coverage * 100).toFixed(1)}%)${r.omitted ? `; ${r.omitted} did not fit in one run` : ''}`); for (const q of r.rows) if (q.status !== 'detected') console.log(`  ${q.name} stuck at ${q.stuck}${q.status === 'possible' ? ': only makes an output unknown' : ''}`); }
+      if (faults) { const r = done.report; console.log(`${r.detected} of ${r.total} stuck-at faults detected (${(r.coverage * 100).toFixed(1)}%)${r.runs > 1 ? ` in ${r.runs} runs` : ''}`); for (const q of r.rows) if (q.status !== 'detected') console.log(`  ${q.name} stuck at ${q.stuck}${q.status === 'possible' ? ': only makes an output unknown' : ''}`); }
       else { let bad = 0; const first = run.firstEvents(); for (const c of run.channels) { const l = c.lanes(); bad += l.length; console.log(`${l.length ? 'FAIL' : 'ok  '} ${c.name}${l.length ? `: ${l.length} lanes, first lane ${l[0]} at cycle ${first.get(l[0])}` : ''}`); } if (bad) process.exitCode = 2; }
       if (o.vcd) { writeFileSync(o.vcd, writeVcd({ top: net.top, signals: run.signals.filter(s => !s.dims.length), cycles, text: (s, k) => run.text(s, lane, k), comment: `${net.top}, lane ${lane}, seed ${seed}, ${states}-state` })); console.log(`wrote ${o.vcd}`); }
     }

@@ -21,8 +21,8 @@ compiles synthesizable IEEE 1364-2005 Verilog and its include files into one fla
   - types and primitives: `real`, `time`, `event`, `trireg`, user-defined primitives, transistor switches, drive strengths, `defparam`, `force` and `disable`
   - system calls: `$readmemh`, `$readmemb`, `$random` and `$time`; `$display` and its kind are ignored with a warning
 - refuse a combinational loop, listing the signals on it in order; a ripple through the bits of one vector is not a loop
-- hold up to 262,144 signal bits in a design [partial: one 131,072-bit shift register overflows the compiler's stack and is refused with no line or name; 120,000 bits compile]
-- show every signal of a design in traces and in the oracle comparison [partial: a memory over 4,096 bits is simulated but left out, without a warning]
+- hold up to 262,144 signal bits in a design
+- show every signal of a design in traces and in the oracle comparison
 - simulate several asynchronous or rationally related clock domains, and the crossings between them, in one design [not-implemented: every register runs from one clock]
 - simulate synchronous dual-port `DP16KD` block RAM as indexed memory in the GPU, not as registers behind multiplexers [not-implemented: every memory bit is a register]
 

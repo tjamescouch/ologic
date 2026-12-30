@@ -19,22 +19,25 @@ export function compileSimulator(netlist, options = {}) {
 export const faultOfLane = lane => (lane & 31 ? (lane >> 5) * 31 + (lane & 31) - 1 : -1), laneOfFault = f => Math.floor(f / 31) * 32 + f % 31 + 1;
 function faultMasks(sites, base, count, list) {
   const m = new Uint32Array(Math.max(1, sites * 2 * count));
-  for (let i = 0; i < count; i++) for (let b = 1; b < 32; b++) { const f = (base + i) * 31 + b - 1, id = list ? list[f] : f; if (id !== undefined && id < sites * 2) m[id * count + i] |= 1 << b; } return m;
+  for (let i = 0; i < count; i++) wordFaults(sites, base + i, list, (id, bit) => { m[id * count + i] |= bit; }); return m;
 }
+function wordFaults(sites, group, list, set) { for (let b = 1; b < 32; b++) { const f = group * 31 + b - 1, id = list ? list[f] : f; if (id !== undefined && id < sites * 2) set(id, 1 << b); } }
 
+/** Word groups of faults one run holds: at most GROUPS, and fewer when the masks of a design with many signals would not fit. */
+const passGroups = sites => Math.max(1, Math.min(GROUPS, Math.floor(2 ** 27 / (sites * 2))));
 function configure(sim, batch, cycles) {
-  const { program: p, plan: k } = sim, faults = p.sites.length ? (batch.faults?.length ?? p.sites.length * 2) : 0, asked = faults ? (Math.ceil(Math.min(faults, GROUPS * 31) / 31)) * 32 : batch.lanes ?? 32;
-  if (!(cycles >= 1 && Number.isInteger(cycles))) throw new RangeError('the number of cycles must be a positive whole number'); if (!(asked >= 1 && asked <= LANES && Number.isInteger(asked))) throw new RangeError(`lanes must be a whole number from 1 to ${LANES}`);
-  const only = batch.onlyGroup ?? -1, groups = Math.ceil(asked / 32), count = only >= 0 ? 1 : groups, base = only >= 0 ? only : 0, tracebase = batch.traceGroup ?? base, tracecount = batch.trace === false ? 0 : Math.min(batch.traceGroups ?? 1, base + count - tracebase), table = p.plan.table, data = batch.data || null;
+  const { program: p, plan: k } = sim, faults = p.sites.length ? (batch.faults?.length ?? p.sites.length * 2) : 0, asked = faults ? Math.ceil(faults / 31) * 32 : batch.lanes ?? 32, begin = faults ? batch.firstGroup ?? 0 : 0;
+  if (!(cycles >= 1 && Number.isInteger(cycles))) throw new RangeError('the number of cycles must be a positive whole number'); if (!(asked >= 1 && (faults || asked <= LANES) && Number.isInteger(asked))) throw new RangeError(`lanes must be a whole number from 1 to ${LANES}`);
+  const only = batch.onlyGroup ?? -1, groups = Math.min(GROUPS, Math.ceil(asked / 32)), count = only >= 0 ? 1 : faults ? Math.min(batch.groupsPerRun ?? GROUPS, passGroups(p.sites.length), Math.ceil(asked / 32) - begin) : groups, base = only >= 0 ? only : begin, tracebase = batch.traceGroup ?? base, tracecount = batch.trace === false ? 0 : Math.min(batch.traceGroups ?? 1, base + count - tracebase), table = p.plan.table, data = batch.data || null;
   if (p.plan.usesData) { const need = cycles * 2 * p.plan.bits.length * groups; if (!data || data.length < need) throw new RangeError(`this stimulus needs ${need} data words [cycle][value, unknown][input bit][word group]`); }
   const stim = new Uint32Array(Math.max(1, table.length + (data?.length || 0))); stim.set(table); if (data) stim.set(data, table.length);
   const u = { count, base, groups, lanes: asked, seed: (batch.seed ?? 1) >>> 0, t0: 0, cycles, lane: batch.lane ?? 0, tracebase, tracecount, data: table.length };
   const size = { state: p.states.length * count, trace: cycles * k.probes.length * tracecount, stats: cycles * k.stats.length * 2, flags: k.channels.length ? (k.channels.length + cycles) * count : 0 };
-  return { u, size, stim, masks: faultMasks(p.sites.length, base, p.sites.length ? count : 0, batch.faults), faults };
+  return { u, size, stim, get masks() { return faultMasks(p.sites.length, base, p.sites.length ? count : 0, batch.faults); }, wordFaults: (group, set) => wordFaults(p.sites.length, group, batch.faults, set), faults };    // the CPU sets a word's 31 faults as it comes to it
 }
 
 export function runOnCpu(sim, batch, cycles) {
-  const c = configure(sim, batch, cycles), b = { state: new Int32Array(c.size.state), trace: new Uint32Array(c.size.trace), stats: new Uint32Array(c.size.stats), flags: new Uint32Array(c.size.flags), stim: c.stim, masks: c.masks }, f = sim.cpu, t = performance.now();
+  const c = configure(sim, batch, cycles), b = { state: new Int32Array(batch.saveState === false ? 0 : c.size.state), trace: new Uint32Array(c.size.trace), stats: new Uint32Array(c.size.stats), flags: new Uint32Array(c.size.flags), stim: c.stim, faults: c.wordFaults, save: batch.saveState !== false }, f = sim.cpu, t = performance.now();
   f(c.u, b); return result(sim, c, b, cycles, 'CPU', performance.now() - t);
 }
 
@@ -52,14 +55,14 @@ export async function pipelineFor(sim, device) {
   return sim.pipelines.get(device);
 }
 export async function runOnGpu(sim, batch, cycles, device) {
-  const { pipeline, layout, ms: compileMs } = await pipelineFor(sim, device), c = configure(sim, batch, cycles), made = [], t = performance.now();
+  const { pipeline, layout, ms: compileMs } = await pipelineFor(sim, device), c = configure(sim, batch, cycles), faultWords = c.masks, made = [], t = performance.now();
   const buffer = (words, usage, from) => { const b = device.createBuffer({ size: Math.max(4, words) * 4, usage, mappedAtCreation: !!from }); if (from) { new Uint32Array(b.getMappedRange()).set(from); b.unmap(); } made.push(b); return b; }, S = 0x80, SRC = 4, DST = 8;
-  for (const [n, w] of Object.entries({ ...c.size, masks: c.masks.length, stim: c.stim.length })) if (w * 4 > device.limits.maxStorageBufferBindingSize) throw new RangeError(`the ${n} buffer needs ${Math.round(w / 262144)} MB, more than this GPU binds; use fewer cycles or lanes`);
+  for (const [n, w] of Object.entries({ ...c.size, masks: faultWords.length, stim: c.stim.length })) if (w * 4 > device.limits.maxStorageBufferBindingSize) throw new RangeError(`the ${n} buffer needs ${Math.round(w / 262144)} MB, more than this GPU binds; use fewer cycles or lanes`);
   try {
     // A dispatch that runs too long is killed, so time is cut into steps; state carries over in its buffer.
     const work = sim.program.gates * c.u.count, step = Math.max(1, Math.min(cycles, Math.floor((batch.budget ?? 4e9) / Math.max(1, work)))), steps = Math.ceil(cycles / step), align = Math.max(256, device.limits.minUniformBufferOffsetAlignment), ub = new Uint32Array(steps * align / 4);
     for (let i = 0; i < steps; i++) { const u = { ...c.u, t0: i * step, cycles: Math.min(step, cycles - i * step) }; NAMES.forEach((n, j) => { ub[i * align / 4 + j] = u[n]; }); }
-    const uniform = buffer(ub.length, 0x40, ub), out = { trace: buffer(c.size.trace, S | SRC), stats: buffer(c.size.stats, S | SRC), flags: buffer(c.size.flags, S | SRC), state: buffer(c.size.state, S | SRC) }, stim = buffer(c.stim.length, S, c.stim), masks = buffer(c.masks.length, S, c.masks);
+    const uniform = buffer(ub.length, 0x40, ub), out = { trace: buffer(c.size.trace, S | SRC), stats: buffer(c.size.stats, S | SRC), flags: buffer(c.size.flags, S | SRC), state: buffer(c.size.state, S | SRC) }, stim = buffer(c.stim.length, S, c.stim), masks = buffer(faultWords.length, S, faultWords);
     device.pushErrorScope('out-of-memory'); device.pushErrorScope('validation');
     const groupOf = i => device.createBindGroup({ layout, entries: [{ buffer: uniform, offset: i * align, size: 48 }, ...[out.state, out.trace, out.stats, out.flags, stim, masks].map(b => ({ buffer: b }))].map((resource, binding) => ({ binding, resource })) });
     for (let i = 0; i < steps; i++) { const e = device.createCommandEncoder(), q = e.beginComputePass(); q.setPipeline(pipeline); q.setBindGroup(0, groupOf(i)); q.dispatchWorkgroups(Math.ceil(c.u.count / 64)); q.end(); device.queue.submit([e.finish()]); }
@@ -95,8 +98,23 @@ export function readRun(k, { u, buffers: b, cycles, backend, ms, faults }) {
 /** Fault coverage from a fault run: one row per stuck-at fault, detected when an output differs from the fault-free lane. */
 export function faultReport(sim, run, list) {
   const sites = sim.program.sites, hard = new Set(run.channels[0].lanes()), soft = new Set(run.channels[1].lanes()), first = run.firstEvents(), rows = [];
-  for (let i = 0; i < Math.min(run.faults, GROUPS * 31); i++) { const f = list ? list[i] : i, lane = laneOfFault(i), s = sites[f >> 1]; rows.push({ fault: f, lane, site: f >> 1, stuck: f & 1, name: s.name, signal: s.signal, bit: s.bit, status: hard.has(lane) ? 'detected' : soft.has(lane) ? 'possible' : 'undetected', cycle: first.get(lane) ?? null }); }
+  for (let i = run.u.base * 31; i < Math.min(run.faults, (run.u.base + run.u.count) * 31); i++) { const f = list ? list[i] : i, lane = laneOfFault(i), s = sites[f >> 1]; rows.push({ fault: f, lane, site: f >> 1, stuck: f & 1, name: s.name, signal: s.signal, bit: s.bit, status: hard.has(lane) ? 'detected' : soft.has(lane) ? 'possible' : 'undetected', cycle: first.get(lane) ?? null }); }
   const detected = rows.filter(r => r.status === 'detected').length; return { rows, detected, possible: rows.filter(r => r.status === 'possible').length, total: rows.length, coverage: rows.length ? detected / rows.length : 0, omitted: run.faults - rows.length };
+}
+
+/**
+ * A whole fault campaign: { run, report }. A design with more faults than one run holds takes several, and lane numbers go on
+ * from one to the next. runner is runOnCpu, or a function with its arguments; step(i, n) is awaited before run i of n and may return false to stop.
+ */
+export async function runFaults(sim, batch, cycles, runner = runOnCpu, step = () => true) {
+  const faults = batch.faults?.length ?? sim.program.sites.length * 2, groups = Math.ceil(faults / 31), size = Math.min(batch.groupsPerRun ?? GROUPS, passGroups(sim.program.sites.length)), n = Math.ceil(groups / size), at = batch.traceGroup ?? 0, rows = []; let kept = null, stats = null, ms = 0;
+  for (let i = 0; i < n; i++) {
+    if (await step(i, n) === false) return null; const base = i * size, here = at >= base && at < base + size, r = await runner(sim, { ...batch, firstGroup: base, groupsPerRun: size, saveState: false, trace: here && batch.trace !== false }, cycles); for (const q of faultReport(sim, r, batch.faults).rows) rows.push(q);
+    ms += r.telemetry.ms; if (stats) r.stats.forEach((w, j) => { stats[j] += w; }); else stats = r.stats; if (here || !kept) kept = r;
+  }
+  const count = s => rows.filter(r => r.status === s).length, detected = count('detected'), report = { rows, detected, possible: count('possible'), total: rows.length, coverage: rows.length ? detected / rows.length : 0, omitted: 0, runs: n };
+  if (n > 1) kept = readRun(describe(sim), { u: { ...kept.u, count: groups, base: 0 }, buffers: { trace: kept.trace, stats, flags: new Uint32Array(0), state: new Uint32Array(0) }, cycles, backend: kept.backend, ms, faults });    // its flags are in the report
+  return { run: kept, report };
 }
 
 let shared = null;

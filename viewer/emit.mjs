@@ -63,7 +63,7 @@ export function wgslOf(p, k) {
   p.levels.forEach((ns, l) => { o.push(`    // level ${l}`); for (const n of ns) o.push(`    let n${n} = ${node(n)};`); });
   if (k.probes.length) { o.push('    // sample', '    if (traced < u.tracecount) {', `      let at = t * ${k.probes.length}u;`); k.probes.forEach((n, j) => o.push(`      trace[(at + ${j}u) * u.tracecount + traced] = ${ref(n)};`)); o.push('    }'); }
   k.stats.forEach(([v, x], j) => { const one = x === 0 ? ref(v) : `${ref(v)} & ${paren(ref, g, g.not(x))}`; if (v !== 0) o.push(`    atomicAdd(&stats[t * ${k.stats.length * 2}u + ${j * 2}u], countOneBits((${one}) & live));`); if (x !== 0) o.push(`    atomicAdd(&stats[t * ${k.stats.length * 2}u + ${j * 2 + 1}u], countOneBits(${ref(x)} & live));`); });
-  if (k.channels.length) o.push(...channelCode(p, k, ref, true));
+  if (k.channels.length) for (const l of channelCode(p, k, ref, true)) o.push(l);
   if (S) { o.push('    // next state'); p.states.forEach((s, j) => o.push(`    let d${j} = ${ref(s.next)};`)); p.states.forEach((s, j) => o.push(`    s${j} = d${j};`)); }
   o.push('  }'); p.states.forEach((s, j) => o.push(`  state[${j}u * u.count + i] = s${j};`)); k.channels.forEach((c, j) => o.push(`  flags[${j}u * u.count + i] = f${j};`)); o.push('}', '');
   return o.join('\n');
@@ -89,19 +89,20 @@ export function jsOf(p, k, chunk = 700) {
   for (const n of order) for (const q of uses(n)) if (base(q) > 1 && !isState(base(q)) && home[base(q)] !== home[n]) share(q);
   k.probes.forEach(share); k.stats.forEach(q => q.forEach(share)); p.states.forEach(s => share(s.next)); for (const c of k.channels) { if (c.bits) c.bits.forEach(q => q.forEach(share)); else if (c.v !== undefined) { share(c.v); share(c.x); } }
   let here = -1; const loc = n => (isState(n) ? `M[${g.b[n]}]` : home[n] === here ? `n${n}` : `M[${slot[n]}]`), ref = n => (n === 0 ? '0' : n === 1 ? '-1' : g.op[n] === NOT ? `~${loc(g.a[n])}` : loc(n));
-  const { node } = body(p, k, { ref, mask: (s, v) => `masks[${s * 2 + v} * count + i]` }), input = inputCode(p, null, false), o = ["'use strict';", 'const mix = (h, k) => { let x = h ^ Math.imul(k + 1, 0x9e3779b1); x = Math.imul(x ^ (x >>> 16), 0x85ebca6b); x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35); return x ^ (x >>> 16); };', 'const pop = v => { v -= (v >>> 1) & 0x55555555; v = (v & 0x33333333) + ((v >>> 2) & 0x33333333); return Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24; };', `const M = new Int32Array(${slots + S + 1}); let u, stim, masks, count = 0;`];
+  const { node } = body(p, k, { ref, mask: (s, v) => `masks[${s * 2 + v}]` }), input = inputCode(p, null, false), o = ["'use strict';", 'const mix = (h, k) => { let x = h ^ Math.imul(k + 1, 0x9e3779b1); x = Math.imul(x ^ (x >>> 16), 0x85ebca6b); x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35); return x ^ (x >>> 16); };', 'const pop = v => { v -= (v >>> 1) & 0x55555555; v = (v & 0x33333333) + ((v >>> 2) & 0x33333333); return Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24; };', `const M = new Int32Array(${slots + S + 1}); let u, stim, count = 0;`, `const masks = new Int32Array(${p.sites.length * 2});    // of the word being run: 31 faults at most`];
   const parts = Math.ceil(order.length / chunk);
   for (let c = 0; c < parts; c++) { here = c; o.push(`function part${c}(i, gs, hg, t, ht) {`); for (const n of order.slice(c * chunk, (c + 1) * chunk)) { o.push(`  const n${n} = ${g.op[n] === LEAF ? input(g.b[n], g.c[n]) : node(n)};`); if (slot[n] >= 0) o.push(`  M[${slot[n]}] = n${n};`); } o.push('}'); }
   here = -1; const block = (name, lines) => { const calls = []; for (let c = 0; c * chunk < lines.length; c++) { o.push(`function ${name}${c}(a, b, t) {`, ...lines.slice(c * chunk, (c + 1) * chunk), '}'); calls.push(`${name}${c}`); } return calls; };
   const tr = block('trace', k.probes.map((n, j) => `  a[b + ${j} * t] = ${ref(n)};`)), st = block('stat', k.stats.flatMap(([v, x], j) => [v === 0 ? '' : `  a[b + ${j * 2}] += pop(${x === 0 ? ref(v) : `${ref(v)} & ${ref(g.not(x))}`} & t);`, x === 0 ? '' : `  a[b + ${j * 2 + 1}] += pop(${ref(x)} & t);`]).filter(Boolean));
   const next = block('next', p.states.map((s, j) => `  M[${slots + j}] = ${ref(s.next)};`));
-  o.push('return function run(config, { state, trace, stats, flags, stim: S, masks: K }) {', '  u = config; stim = S; masks = K; count = u.count;', '  for (let i = 0; i < count; i++) {', `    const g = u.base + i, gs = ${p.sites.length ? 'u.lane >>> 5' : 'g'}, hg = mix(u.seed | 0, gs), live = g === u.lanes >>> 5 ? (1 << (u.lanes & 31)) - 1 : -1, traced = g - u.tracebase;`);
+  o.push('return function run(config, { state, trace, stats, flags, stim: S, faults, save = true }) {', '  u = config; stim = S; count = u.count;', '  for (let i = 0; i < count; i++) {', `    const g = u.base + i, gs = ${p.sites.length ? 'u.lane >>> 5' : 'g'}, hg = mix(u.seed | 0, gs), live = g === u.lanes >>> 5 ? (1 << (u.lanes & 31)) - 1 : -1, traced = g - u.tracebase;`);
+  if (p.sites.length) o.push('    masks.fill(0); faults(g, (id, bit) => { masks[id] |= bit; });');
   if (S) o.push(`    if (u.t0) for (let j = 0; j < ${S}; j++) M[j] = state[j * count + i]; else M.set(INIT);`);
   k.channels.forEach((c, j) => o.push(`    let f${j} = u.t0 ? flags[${j} * count + i] : 0;`));
   o.push('    for (let t = u.t0; t < u.t0 + u.cycles; t++) {', '      const ht = mix(hg, t);'); for (let c = 0; c < parts; c++) o.push(`      part${c}(i, gs, hg, t, ht);`);
   if (tr.length) o.push(`      if (traced >= 0 && traced < u.tracecount) { const at = t * ${k.probes.length} * u.tracecount + traced; ${tr.map(f => `${f}(trace, at, u.tracecount);`).join(' ')} }`);
   if (st.length) o.push(`      ${st.map(f => `${f}(stats, t * ${k.stats.length * 2}, live);`).join(' ')}`);
-  if (k.channels.length) o.push(...channelCode(p, k, ref, false)); if (S) o.push(`      ${next.map(f => `${f}();`).join(' ')} M.copyWithin(0, ${slots}, ${slots + S});`);
-  o.push('    }'); if (S) o.push(`    for (let j = 0; j < ${S}; j++) state[j * count + i] = M[j];`); k.channels.forEach((c, j) => o.push(`    flags[${j} * count + i] = f${j};`)); o.push('  }', '};');
+  if (k.channels.length) for (const l of channelCode(p, k, ref, false)) o.push(l); if (S) o.push(`      ${next.map(f => `${f}();`).join(' ')} M.copyWithin(0, ${slots}, ${slots + S});`);
+  o.push('    }'); if (S) o.push(`    if (save) for (let j = 0; j < ${S}; j++) state[j * count + i] = M[j];`); k.channels.forEach((c, j) => o.push(`    flags[${j} * count + i] = f${j};`)); o.push('  }', '};');
   o.splice(4, 0, `const INIT = Int32Array.from([${p.states.map(s => -s.init).join(',')}]);`); return o.join('\n');
 }

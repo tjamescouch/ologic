@@ -5,6 +5,7 @@ import { Graph, Words, isConst, isKnown, toBig, LEAF } from './gates.mjs';
 
 // Raw leaves. NET: a bit as everyone sees it. SELF: a bit as its own always @* sees it, which is its old value. Q: a register's stored bit.
 export const NET = 1, SELF = 2, Q = 3, FIRE = 4;
+const append = (to, from) => { for (const n of from) to.push(n); };    // push(...from) puts every item on the stack, which 131,072 bits overflow
 const MAX_BITS = 1 << 18, MAX_LOOP = 1 << 16;
 
 class Scope {
@@ -152,8 +153,8 @@ export function elaborate(source, top, options = {}) {
         switch (op) { case '+': return W.add(a, b); case '-': return W.sub(a, b); case '*': return W.mul(a, b); case '/': return W.divmod(a, b, signed, false); case '%': return W.divmod(a, b, signed, true); case '&': return W.and(a, b); case '|': return W.or(a, b); case '^': return W.xor(a, b); default: return W.not(W.xor(a, b)); }
       }
       case 'cond': { const c = selfValue(e.c, X), { t, f } = W.truth(c); if (t === 1) return value(e.a, w, signed, X); if (f === 1) return value(e.b, w, signed, X); return W.choose(c, value(e.a, w, signed, X), value(e.b, w, signed, X)); }
-      case 'cat': { const v = [], x = []; for (let i = e.items.length - 1; i >= 0; i--) { const q = e.items[i]; if (q.k === 'num' && !q.sized) fail('a number inside {...} needs a size, such as 8\'d1', q.line); const r = selfValue(q, X); v.push(...r.v); x.push(...r.x); } return fit({ v, x }, false); }
-      case 'rep': { const n = integer(e.n, X.scope, 'a replication count'), r = selfValue({ k: 'cat', items: e.items, line: e.line }, X), v = [], x = []; if (n * r.v.length > MAX_BITS) fail('this replication is too large', e.line); for (let i = 0; i < n; i++) { v.push(...r.v); x.push(...r.x); } return fit({ v, x }, false); }
+      case 'cat': { const v = [], x = []; for (let i = e.items.length - 1; i >= 0; i--) { const q = e.items[i]; if (q.k === 'num' && !q.sized) fail('a number inside {...} needs a size, such as 8\'d1', q.line); const r = selfValue(q, X); append(v, r.v); append(x, r.x); } return fit({ v, x }, false); }
+      case 'rep': { const n = integer(e.n, X.scope, 'a replication count'), r = selfValue({ k: 'cat', items: e.items, line: e.line }, X), v = [], x = []; if (n * r.v.length > MAX_BITS) fail('this replication is too large', e.line); for (let i = 0; i < n; i++) { append(v, r.v); append(x, r.x); } return fit({ v, x }, false); }
       case 'call': return fit(call(callee(e.name, X.scope, e.line), e.args, X, e.line), signed);
       case 'sys': if (e.name === '$clog2') { const n = selfValue(e.args[0], X); if (!isKnown(n)) refuse('$clog2 of a signal', e.line); let k = 0; for (let m = toBig(n.v) - 1n; m > 0n; m >>= 1n) k++; return fit(W.number(k, 32), signed); } return fit(selfValue(e.args[0], X), signed);
     }
