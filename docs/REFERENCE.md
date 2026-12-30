@@ -45,7 +45,7 @@ A 1-bit signal named `assert_…` fails in a lane when it is 0. In 4-state, one 
 
 `ologic run` exits with 2 when an assertion fails, and with 3 when none fails but one is unknown.
 
-A fault campaign holds one signal bit at 0 or 1 in each lane, with the same stimulus in every lane. Each 32-bit word holds 31 faults and one fault-free lane to compare with. A fault is detected when a top-level output differs from the fault-free lane and both values are known. One run holds up to 63,488 faults.
+A fault campaign holds one signal bit at 0 or 1 in each lane, with the same stimulus in every lane. Each 32-bit word holds 31 faults and one fault-free lane to compare with. A fault is detected when a top-level output differs from the fault-free lane and both values are known. Every bit of every signal gets both faults, memories and integers included and clocks left out. One run holds up to 63,488 faults, and a design with more takes several runs. From JavaScript, `runFaults(sim, batch, cycles)` does all of them.
 
 Fault coverage, divergence and ensemble statistics watch every top-level output.
 

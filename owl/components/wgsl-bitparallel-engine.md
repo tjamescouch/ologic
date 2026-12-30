@@ -18,9 +18,9 @@ runs a levelized netlist in up to `65,536` lanes at once on WebGPU, or on the CP
 - run `1` to `65,536` lanes; any other number is refused
 - run as many cycles as the GPU's buffers hold, and refuse more by naming the buffer; the page offers up to `16,384` cycles and the CLI up to `1,000,000`
 - sweep inputs, random seeds and faults by lane [partial: a Verilog `parameter` is fixed when the design compiles]
-- hold each bit of each named signal at `0` and at `1`: one fault to a lane, the same stimulus in every lane, and one fault-free lane in every `32` [partial: clocks, integers and memories get no faults]
+- hold each bit of each named signal at `0` and at `1`: one fault to a lane, the same stimulus in every lane, and one fault-free lane in every `32` [partial: clocks get no faults]
 - report a fault as detected when a top-level output differs from the fault-free lane and both values are known, and as possible when it only makes an output unknown
-- cover every fault of a design in one campaign [partial: a run holds `63,488` faults; the rest are counted and reported as not simulated]
+- cover every fault of a design in one campaign
 - fail a lane at the first cycle where a 1-bit signal named `assert_…` is `0`
 - report an assertion that is `x` in `4-state` apart, as unknown, with its lane and first cycle: neither a pass nor a failure, and a run with unknowns is never reported as clean
 

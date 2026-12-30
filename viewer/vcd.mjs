@@ -11,7 +11,7 @@ export function writeVcd({ top, signals, cycles, text, comment = '', period = 10
   scope(top, root); out.push('$enddefinitions $end'); const last = new Map(), brief = v => { const m = /^(0+(?=[01])|x+(?=x)|z+(?=z))/.exec(v); return m ? v.slice(m[1].length) : v; }, line = (s, v) => (s.w === 1 ? `${v}${ids.get(s)}` : `b${brief(v)} ${ids.get(s)}`), clocks = signals.filter(s => s.clock);
   for (let t = 0; t < cycles; t++) {
     const rows = []; for (const s of signals) { if (s.clock) { if (t) rows.push(line(s, '1')); else rows.push(line(s, '0')); continue; } const v = text(s, t); if (last.get(s) !== v) { last.set(s, v); rows.push(line(s, v)); } }
-    if (rows.length || !t) { out.push(`#${t * period}`); if (!t) out.push('$dumpvars'); out.push(...rows); if (!t) out.push('$end'); } if (t && clocks.length) out.push(`#${t * period + period / 2}`, ...clocks.map(s => line(s, '0')));
+    if (rows.length || !t) { out.push(`#${t * period}`); if (!t) out.push('$dumpvars'); for (const r of rows) out.push(r); if (!t) out.push('$end'); } if (t && clocks.length) out.push(`#${t * period + period / 2}`, ...clocks.map(s => line(s, '0')));
   }
   out.push(`#${cycles * period}`); return out.join('\n') + '\n';
 }

@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runOnCpu, runParallelSimulation, faultReport, faultOfLane, laneOfFault } from '../viewer/sim.mjs';
+import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runOnCpu, runParallelSimulation, runFaults, faultReport, faultOfLane, laneOfFault } from '../viewer/sim.mjs';
 import { readVcd, writeVcd, valueAt } from '../viewer/vcd.mjs';
 import { LEAF } from '../viewer/gates.mjs';
 import { PRESETS } from '../viewer/presets.mjs';
@@ -79,6 +79,24 @@ test('kernels hold no branch in their logic, and layouts match', () => {
   const k = emitWGSLSimulator(compileVerilogToNetlist(source('alu.v')), { states: 4 }), levels = k.code.slice(k.code.indexOf('// level 0'), k.code.indexOf('// sample')); assert.doesNotMatch(levels, /\b(if|switch|for|while)\b/); assert.equal((k.code.match(/\/\/ level \d+/g) || []).length, k.manifest.depth); assert.equal(k.manifest.lanesPerWord, 32); assert.equal(k.manifest.states, 4);
 });
 // A shared CI runner is several times slower than a desktop, so the figure itself is only held to outside CI.
+test('a design near the size limit compiles, and one past it is refused by line', () => {
+  const n = 262139, src = `module t(input clk, input d, output q);\nreg [${n}:0] s;\nalways @(posedge clk) s <= {s[${n - 1}:0], d};\nassign q = s[${n}];\nendmodule`, net = compileVerilogToNetlist(src); assert.equal(net.program({ states: 2 }).states.length, n + 1); refuses(src.replace(`[${n}:0]`, `[${n + 1000}:0]`), 'VerilogSyntaxError', 2, ['262144 signal bits']);
+});
+test('a memory of any size is in the trace', () => {
+  const s = sim('module t(input clk, input [9:0] a, input [15:0] d, output [15:0] q); reg [15:0] m[0:1023]; assign q = m[a]; always @(posedge clk) m[a] <= d; endmodule'), T = 60, r = runOnCpu(s, { lanes: 32, seed: 5 }, T), held = new Map(); assert.equal(r.signals.find(q => q.path === 'm').v.length, 16384);
+  for (let t = 0; t < T; t++) { const all = r.text('m', 7, t); for (const [k, v] of held) assert.equal(all.slice(16384 - 16 * (k + 1), 16384 - 16 * k), v); held.set(parseInt(r.text('a', 7, t), 2), r.text('d', 7, t)); }
+});
+test('memories and integers get faults, each the same as in the design written out', () => {
+  const head = 'module t(input clk, input [1:0] a, b, input [2:0] d, output reg [2:0] q, output [2:0] c);\n', mem = `${head} reg [2:0] m[0:3]; integer n; assign c = n[2:0]; always @(posedge clk) begin m[a] <= d; q <= m[b]; n <= n + d; end\nendmodule`, regs = `${head} reg [2:0] m0, m1, m2, m3; reg signed [31:0] n; assign c = n[2:0]; always @(posedge clk) begin case (a) 0: m0 <= d; 1: m1 <= d; 2: m2 <= d; 3: m3 <= d; endcase q <= b == 0 ? m0 : b == 1 ? m1 : b == 2 ? m2 : m3; n <= n + d; end\nendmodule`;
+  for (const states of [2, 4]) { const of = src => { const s = sim(src, states, { faults: true }); return new Map(faultReport(s, runOnCpu(s, { seed: 3 }, 30)).rows.map(r => [`${r.name}/${r.stuck}`, `${r.status} ${r.cycle}`])); }, A = of(mem), B = of(regs); assert.equal(A.size, B.size); let n = 0; for (const [k, v] of A) { assert.equal(v, B.get(k.replace(/^m\[(\d)\]/, 'm$1')), k); if (/^m\[/.test(k)) n++; } assert.equal(n, 24); assert.ok(A.has('n[31]/1')); }
+});
+test('a campaign in several runs gives what one run gives', async () => {
+  const s = sim(source('alu.v'), 4, { faults: true }), T = 20, batch = { seed: 2, traceGroup: 9 }, one = await runFaults(s, batch, T), many = await runFaults(s, { ...batch, groupsPerRun: 4 }, T); assert.equal(one.report.runs, 1); assert.ok(many.report.runs > 3); assert.deepEqual({ ...many.report, runs: 1 }, one.report); assert.equal(one.report.total, s.program.sites.length * 2);
+  assert.deepEqual(many.run.stats, one.run.stats); assert.deepEqual(many.run.trace, one.run.trace); assert.deepEqual([many.run.lanes, many.run.tracedLanes], [one.run.lanes, one.run.tracedLanes]); assert.equal(await runFaults(s, batch, T, runOnCpu, () => false), null);
+  // Past the 63,488 faults one run holds, each fault still has a lane of its own that holds the right bit.
+  const wide = sim('module t(input clk, input [7:0] d, output [7:0] q); reg [32007:0] s; assign q = s[32007:32000] ^ s[7:0]; always @(posedge clk) s <= {s[31999:0], d}; endmodule', 2, { faults: true }), n = wide.program.sites.length * 2; assert.ok(n > 63488);
+  for (const f of [40, 63487, 63488, n - 1]) { const lane = laneOfFault(f), r = runOnCpu(wide, { seed: 2, onlyGroup: lane >> 5 }, 3), row = faultReport(wide, r).rows.find(q => q.fault === f); assert.equal(row.lane, lane); assert.equal(r.text(row.signal, lane, 2).at(-1 - row.bit), String(row.stuck)); }
+});
 test('a preset recompiles to WGSL in under 50 ms', t => {
   for (const p of PRESETS) { let s = source(p.file); if (p.edit) s = p.edit(s); let best = Infinity; for (let i = 0; i < 6; i++) { const at = performance.now(); emitWGSLSimulator(compileVerilogToNetlist(`${s}\n// ${i}`, undefined, { states: p.states }), { states: p.states, faults: p.mode === 'fault' }); best = Math.min(best, performance.now() - at); } t.diagnostic(`${p.name}: ${best.toFixed(1)} ms`); assert.ok(best < (process.env.CI ? 200 : 50), `${p.name} took ${best.toFixed(1)} ms`); }
 });
