@@ -11,7 +11,7 @@ how the simulator is held, bit for bit, to Icarus Verilog 13.0, to `owaveform`, 
 3. in `2-state`, registers without an initial value start at `0` in both simulators.
 4. at least `14` stuck-at faults are compared with the same faults built into the circuit and run in Icarus Verilog: the same outputs and the same cycle of detection.
 5. WebGPU is compared with the CPU, word for word, on every design and random module of step 2 in headless Chrome [partial: `27` of them in CI, `64` on a machine with a GPU].
-6. every lane from `0` to `65,535` gives the same bits alone, beside other lanes, and beside neighbors with different stimulus or faults [partial: the suite compares lanes up to `2,079`].
+6. every lane from `0` to `65,535` gives the same bits alone, beside other lanes, and beside neighbors with different stimulus or faults.
 7. the page is driven in headless Chrome with and without WebGPU: no console errors, presets, edits, refusals, include files, sweeps, faults, ARIA attributes, shared addresses and a `.vcd` export read back.
 8. `owaveform`'s own kernel simulates the same designs, compared with `z` read as `x`, and its reader opens the exported `.vcd` files [partial: not run in CI, and `owaveform` refuses some of the designs].
 

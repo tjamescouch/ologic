@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { compare, icarus, hasIcarus } from './icarus.mjs';
 import { LANGUAGE, PRESETS, SEL2RTL } from './designs.mjs';
 import { compileVerilogToNetlist, compileSimulator, runOnCpu, faultReport, laneOfFault } from '../viewer/sim.mjs';
+import { readVcd, writeVcd, valueAt } from '../viewer/vcd.mjs';
 
 const need = { skip: hasIcarus ? false : 'iverilog is not installed' }, same = (r, some = 1) => { assert.deepEqual(r.differences, []); assert.ok(r.compared >= some, `only ${r.compared} bits were compared`); };
 test('CI has the oracle', () => assert.ok(hasIcarus || !process.env.CI, 'iverilog is missing, so nothing would be compared'));
@@ -28,4 +29,17 @@ test('stuck-at faults behave as the same faults built into the circuit', need, (
     assert.equal(row.status === 'detected' ? row.cycle : null, hit, `${n} stuck at ${v}`); checked++;
   }
   assert.ok(checked >= 14, `only ${checked} faults had a site`);
+});
+
+// The file a person exports against the file Icarus writes for the same lane: the same variables with the same ranges, and the same bits at every cycle.
+test("an exported .vcd holds what Icarus Verilog's own .vcd holds", need, () => {
+  const odd = { name: 'odd ranges', source: 'module sub(input clk, input [0:6] a, output reg [9:3] \\b+c );\n always @(posedge clk) \\b+c <= a;\nendmodule\nmodule t(input clk, input [0:6] a, input en, output [9:3] y, output tri [3:0] bus);\n wire [-1:-4] low = a[1:4]; sub u(.clk(clk), .a(a), .\\b+c (y)); assign bus = en ? low : 4\'bz;\nendmodule' }, T = 40;
+  for (const d of [odd, ...PRESETS.filter(p => ['fifo.v', 'tristate_bus.v', 'uart.v', 'alu.v'].includes(p.name))]) for (const lane of [0, 37]) {
+    const net = compileVerilogToNetlist(d.source, undefined, { states: 4 }), s = compileSimulator(net, { states: 4 }), run = runOnCpu(s, { lanes: 64, seed: 6, traceGroup: lane >> 5 }, T), shown = run.signals.filter(q => !q.dims.length), text = writeVcd({ top: net.top, signals: shown, cycles: T, text: (q, t) => run.text(q, lane, t) }), ours = readVcd(text), [theirs] = icarus(d.source, s, { lanes: [lane], cycles: T, seed: 6 }); let bits = 0;
+    assert.match(text, /\$timescale 1ns \$end/); const names = new Map(ours.signals.map(q => [q.path.slice(net.top.length + 1), q])); assert.equal(names.size, shown.length); for (const p of theirs.paths) if (theirs.signal(p).kind !== 'parameter' && !run.signals.some(q => q.dims.length && p.startsWith(q.path))) assert.ok(names.has(p), `${d.name}: ${p} is not exported`);
+    for (const [p, q] of names) {
+      const o = theirs.signal(p); if (!o) continue; assert.deepEqual([q.w, q.scalar, q.scalar ? 0 : q.msb, q.scalar ? 0 : q.lsb], [o.w, o.scalar, o.scalar ? 0 : o.msb, o.scalar ? 0 : o.lsb], `${d.name}: ${p}`); if (shown.find(r => r.path === p).clock) { for (let t = 1; t < T; t++) assert.equal(`${valueAt(q, t * 10)}${valueAt(q, t * 10 + 5)}`, '10'); continue; }
+      for (let t = 0; t < T; t++) { assert.equal(valueAt(q, t * 10), theirs.get(p, t), `${d.name}: ${p}, cycle ${t}`); bits += q.w; }
+    } assert.ok(bits > 500, d.name);
+  }
 });
