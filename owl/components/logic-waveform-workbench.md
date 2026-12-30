@@ -1,29 +1,37 @@
 # logic-waveform-workbench
 
-zero-backend monochrome browser logic analyzer, RTL and WGSL inspector, multi-lane waveform phosphor scope, and `.vcd` workbench [deprecated: standalone waveform UI scheduled to merge into owaveform's unified hardware workbench once WebGPU sweep & fault lanes are integrated there].
+browser page for editing Verilog, reading its WGSL, and viewing waveforms, ensembles, fault coverage and `.vcd` files [deprecated: standalone waveform UI scheduled to merge into owaveform's unified hardware workbench once WebGPU sweep & fault lanes are integrated there].
 
 ## state
 
-- active workspace: Verilog-2005 RTL source editor and companion include files, generated WGSL kernel inspector tab, selected benchmark preset, active simulation mode (`Single Trace`, `65,536-Lane Stimulus/Seed Ensemble`, or `Stuck-At Fault Coverage`), and compute backend indicator (`WebGPU` vs `CPU`)
-- waveform and ensemble viewport: zoomable and pannable canvas logic analyzer rendering multi-bit hex buses, single-bit `0/1/X/Z` transitions, dual delta-time measurement cursors, and overlaid ensemble density or fault-divergence heatbands across GPU lanes
-- built-in presets: RISC ALU, pipelined Wallace-tree MAC, UART TX/RX loopback, synchronous FIFO, tri-state bus, `sel2rtl` `6x6` checkerboard Ising spin-glass annealer (`4,096` parallel thermal seeds cooling simultaneously on WebGPU), and self-checking LFSR/CRC stuck-at fault benchmark
+- workspace: Verilog source, its include files, the generated WGSL, the preset, the mode (single trace, ensemble, or fault coverage), `2-state` or `4-state`, lanes, cycles, seed and backend
+- view: pinned signals, zoom window, two measurement cursors and the selected lane
+- presets: 32-bit and 8-bit RISC ALU, pipelined Wallace-tree MAC, UART loopback, synchronous FIFO, tri-state bus, LFSR/CRC self test, and `sel2rtl`'s `6x6` checkerboard Ising annealer in `4,096` lanes
 
 ## capabilities
 
-- open or drag-and-drop multi-file Verilog designs together with their `` `include `` companion headers, encode included files into shareable `#rtl=` URL fragments, and recompile edits to WGSL text in `< 50 ms` warm while preserving pinned signals, zoom window, and measurement cursors [partial: Verilog-to-WGSL lowering completes in under `50 ms` warm (`~80 ms` cold), whereas WebGPU driver pipeline compilation ranges from `10 ms` to `10 s` on presets and over a minute near `36,000` gates; small runs display CPU results immediately while the GPU pipeline compiles]
-- inspect both individual lane waveforms (`#0 .. #65535` or any clicked fault row) and aggregate ensemble statistics (ground-state convergence across `4,096` parallel spin-annealer runs or stuck-at fault detection percentage)
-- import external `.vcd` files for viewing and export simulated lane traces as IEEE 1364 `.vcd` files verified against `owaveform` and Icarus Verilog
-- expose semantic ARIA attributes across modules, signals, cursors, and fault rows (`[data-module]`, `[data-signal]`, `[data-cursor]`, `[data-fault]`)
+- open or drop a design with its include files, or add the files afterwards
+- keep pins, zoom and cursors across an edit
+- turn an edit into WGSL in under `50 ms` once warm, and into a running shader without a noticeable wait [partial: every preset meets `50 ms`, but 36,000 gates take up to `310 ms`; the GPU driver builds a shader the first time in about 1 s for each 1,000 gates up to 6,000, then 14 s at 12,000, 38 s at 22,000 and about 2 minutes at 36,000, on an Apple GPU]
+- show the CPU's result while a shader builds, when the build passes `250 ms` and the run is under `2 × 10^10` gate evaluations
+- zoom and pan the waveform of any lane or fault row: hex, decimal, signed or binary buses and `0/1/x/z` bits, with the cycles between the cursors
+- draw ensemble statistics over all lanes, such as the share of annealer lanes that reached the ground state, a band where lanes diverge, and the fault coverage percentage and matrix
+- open an IEEE 1364 `.vcd` file, and export a lane as one, with cycle `t` starting at `t × 10 ns`, verified against this page's reader, `owaveform` and Icarus Verilog [not-implemented: no test compares an exported file with Icarus Verilog's own]
+- share the design, its include files and its settings in the address after `#`, which is not sent to a server
+- expose modules, signals, cursors and faults to assistive technology and scripts as ARIA roles and `[data-module]`, `[data-signal]`, `[data-cursor]` and `[data-fault]`
 
 ## interfaces
 
 exposes:
-- static zero-backend browser workbench at `viewer/index.html` [deprecated: standalone waveform UI scheduled to merge into owaveform's unified hardware workbench once WebGPU sweep & fault lanes are integrated there]
+- the static page `viewer/index.html`
 
 depends on:
 - [verilog-frontend-and-netlist](verilog-frontend-and-netlist.md) and [wgsl-bitparallel-engine](wgsl-bitparallel-engine.md)
 
 ## invariants
 
-- loads and simulates immediately from static files with zero backend server, zero bundler dependencies, and zero console errors
-- syntax errors or unsupported constructs in a newly opened or edited design surface file- and line-numbered diagnostics while keeping the last valid simulation run and its signal names intact on screen
+- a preset simulates on load, with no console errors, with and without WebGPU
+- waveforms draw at `60` frames a second, each frame in under `16.7 ms` [partial: the test holds the average, not every frame]
+- a refused edit or file shows its file and line and leaves the last valid waveforms on screen, dimmed, each under its own signal's name
+- the badge names the backend whose result is on screen
+- a WebGPU result is shown only when its selected lane equals the CPU's replay of that lane; otherwise the CPU's result is shown with the reason
