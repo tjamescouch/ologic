@@ -14,6 +14,8 @@ runs a levelized netlist in up to `65,536` lanes at once on WebGPU, or on the CP
 - `2-state`: `0` and `1` only; a register without an initial value starts at `0`
 - `4-state`: `0`, `1`, `x` and `z` as IEEE 1364 defines them and Icarus Verilog gives them; a register without an initial value starts at `x`, an undriven net is `z`, and drivers that disagree give `x`
 - warn, in `2-state`, about each signal that `4-state` would make `x` or `z`
+- warn, in `2-state`, about registers and memories that have no initial value and no reset, with one line for those that stay `x` for good in `4-state` and one for those that are `x` until written
+- warn that a signal named `assert_…` wider than 1 bit is not checked
 - drive each input from its `// @stim` comment; without one, an input named like a reset is active for `2` cycles and every other input is random
 - run `1` to `65,536` lanes; any other number is refused
 - run as many cycles as the GPU's buffers hold, and refuse more by naming the buffer; the page offers up to `16,384` cycles and the CLI up to `1,000,000`
@@ -29,7 +31,7 @@ runs a levelized netlist in up to `65,536` lanes at once on WebGPU, or on the CP
 exposes:
 - a WGSL shader and the layout of its buffers for any netlist
 - a run on WebGPU by default, or on the CPU by choice or when WebGPU fails, returning traces, assertion results, fault coverage and gate evaluations per second (`GEPS`: one gate, one lane, one cycle)
-- the Node CLI `src/ologic.mjs run | wgsl | faults | serve`, which simulates on the CPU and exits with `2` when an assertion fails and `1` when a design is refused
+- the Node CLI `src/ologic.mjs run | wgsl | faults | serve`, which simulates on the CPU and exits with `2` when an assertion fails, `3` when none fails but one is unknown, and `1` when a design is refused
 
 depends on:
 - [verilog-frontend-and-netlist](verilog-frontend-and-netlist.md) for the levelized netlist

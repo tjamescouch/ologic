@@ -4,7 +4,7 @@
 
 Synthesizable Verilog-2005 with one clock. Each cycle runs in this order: the inputs change, the logic settles, every signal is sampled, the rising-edge registers update, the logic settles again, and the falling-edge registers update. The value shown for cycle `t` is the one sampled just before the rising edge. In a VCD file, cycle `t` starts at `t` × 10 ns.
 
-- **2-state** has only 0 and 1, and registers without an initial value start at 0. Where Verilog would give `x` or `z` (reading outside a vector, dividing by 0, a bus nobody drives), 2-state has no right answer, so check such a design in 4-state.
+- **2-state** has only 0 and 1, and registers without an initial value start at 0. Where Verilog would give `x` or `z` (reading outside a vector, dividing by 0, a bus nobody drives), 2-state has no right answer, so check such a design in 4-state. 2-state also warns about registers, latches and memories that have no initial value and no reset. One line names those that are `x` for good in 4-state, such as `q <= q ^ a`. Another names those that are `x` until something writes them, such as a memory or a register with an enable. A register counts as reset when one 1-bit input, or a register with an initial value, sets it to a constant, and one that loads a known value at every clock edge is not named.
 - **4-state** follows Icarus Verilog 13.0, including `x` from unset registers, `z` on undriven nets and contention.
 
 These are refused, with the line number: a second clock, a clock made by logic or by a register, `#` delays (a delay inside a nonblocking assignment is ignored with a warning), incomplete sensitivity lists, an asynchronous reset to a value that is not constant, `=` and `<=` mixed on one variable, `specify`, user-defined primitives, `defparam`, `real` and `$readmemh`. An `` `include `` needs its file: the command line looks next to the design, and on the page you open it with the design or after it. An error inside an included file names the file and gives the line of the `` `include ``. A combinational loop is refused with a `CombinationalLoopError` that lists the signals in it.
@@ -41,7 +41,7 @@ Random bits are a hash of the seed, lane, cycle and bit, so any lane can be repl
 
 ## Assertions and faults
 
-A 1-bit signal named `assert_…` fails in a lane when it is 0. In 4-state, one that is `x` or `z` is reported apart as unknown, with its lanes and first cycle. It has neither passed nor failed. Before reset most registers are `x`, so start the expression with `rst ||` to leave reset out.
+A 1-bit signal named `assert_…` fails in a lane when it is 0. A wider one is not checked, and a warning says so. In 4-state, one that is `x` or `z` is reported apart as unknown, with its lanes and first cycle. It has neither passed nor failed. Before reset most registers are `x`, so start the expression with `rst ||` to leave reset out.
 
 `ologic run` exits with 2 when an assertion fails, and with 3 when none fails but one is unknown.
 
@@ -72,6 +72,6 @@ run.text('count', 5, 20);        // signal, lane, cycle
 
 `runParallelSimulation` uses WebGPU and falls back to the CPU; `run.backend` says which it used and `run.fallback` why. `backend: 'cpu'` or `'webgpu'` in the second argument forces one. Traces are kept for the lanes in `traceGroup` and `traceGroups`, in groups of 32.
 
-`viewer/vcd.mjs` has `writeVcd` and `readVcd`.
+`viewer/vcd.mjs` has `writeVcd` and `readVcd`, and `words`, which splits memories into signals named `m[0]`, `m[1]` and so on. The page and `--vcd` both export memories that way.
 
 GEPS counts one gate in one lane for one cycle as one evaluation.

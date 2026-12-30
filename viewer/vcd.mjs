@@ -16,6 +16,9 @@ export function writeVcd({ top, signals, cycles, text, comment = '', period = 10
   out.push(`#${cycles * period}`); return out.join('\n') + '\n';
 }
 
+/** Signals with each memory replaced by its words, m[0], m[1] and on: what a waveform or a VCD file, which know no memories, can show. */
+export function words(signals) { const r = []; for (const s of signals) { if (!s.dims.length) { r.push(s); continue; } const n = s.v.length / s.w; for (let i = 0; i < n; i++) { let k = i; const at = []; for (let j = s.dims.length - 1; j >= 0; j--) { at.unshift(k % s.dims[j].n + s.dims[j].lo); k = Math.floor(k / s.dims[j].n); } r.push({ ...s, dims: [], word: true, group: n > 256 ? `${s.path}[${i - i % 256}\u2013${Math.min(n, i - i % 256 + 256) - 1}]` : null, path: s.path + at.map(q => `[${q}]`).join(''), name: s.name + at.map(q => `[${q}]`).join(''), v: s.v.slice(i * s.w, (i + 1) * s.w), x: s.x.slice(i * s.w, (i + 1) * s.w) }); } } return r; }
+
 /** Reads a VCD into { timescale, end, signals: [{ path, w, msb, lsb, scalar, kind, times, values }] }. values are bit strings of full width. */
 export function readVcd(text) {
   const signals = [], byId = new Map(), scope = []; let i = 0, line = 1, time = 0, timescale = '', done = false, end = 0; const n = text.length, real = new Set();

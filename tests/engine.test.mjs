@@ -5,8 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runOnCpu, runParallelSimulation, runFaults, faultReport, faultOfLane, laneOfFault } from '../viewer/sim.mjs';
-import { readVcd, writeVcd, valueAt } from '../viewer/vcd.mjs';
+import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runOnCpu, runOnGpu, runParallelSimulation, runFaults, faultReport, faultOfLane, laneOfFault } from '../viewer/sim.mjs';
+import { readVcd, writeVcd, valueAt, words } from '../viewer/vcd.mjs';
 import { LEAF } from '../viewer/gates.mjs';
 import { PRESETS } from '../viewer/presets.mjs';
 import { ROOT } from './chrome.mjs';
@@ -67,6 +67,34 @@ test('2-state names each signal that 4-state can make x or z', () => {
     for (const s of r.signals) if (!s.clock) { let x = false; for (let l = 0; l < 64 && !x; l += 3) for (let t = 0; t < 24 && !x; t++) x = /[xz]/.test(r.text(s, l, t)); if (x) { seen++; assert.ok(set.has(s.path), `seed ${seed}: ${s.path} is x and was not named`); } }
   } assert.ok(seen > 300 && named < seen * 1.4, `${named} named, ${seen} seen`);
 });
+test('2-state names a vector whose length is not a power of two, even with no register', () => {
+  const at = w => compileVerilogToNetlist(`module t(input [${w - 1}:0] v, input [2:0] a, output y); assign y = v[a]; endmodule`, undefined, { states: 2 }).unknown; assert.deepEqual(at(5), ['y']); assert.deepEqual(at(8), []);
+});
+test('2-state warns of registers and memories that nothing initialises', () => {
+  const net = body => compileVerilogToNetlist(`module t(input clk, rst, en, input [3:0] a, output reg [3:0] q);\n${body}\nendmodule`, undefined, { states: 2 }), said = body => net(body).warnings.filter(w => /no initial value/.test(w.message)).map(w => `${w.line} ${w.message.replace(/ (has|have) no initial value/, '').replace(/ in 4-state.*| and nothing.*known one/g, '')}`), reg = 'always @(posedge clk)';
+  for (const b of [`${reg} q <= a;`, `${reg} if (rst) q <= 0; else q <= q + a;`, 'always @(posedge clk or posedge rst) if (rst) q <= 1; else if (en) q <= a;', `initial q = 0; ${reg} q <= q ^ a;`, `reg p = 0; ${reg} begin p <= 1; if (!p) q <= 0; else q <= q + a; end`, `reg [3:0] r, s; ${reg} begin r <= rst ? 0 : r + 1; s <= r; q <= s; end`]) assert.deepEqual(said(b), [], b);
+  assert.deepEqual(said(`${reg} q <= q ^ a;`), ['1 q: x for good']); assert.deepEqual(said(`${reg} if (en) q <= a;`), ['1 q and no reset: x']);
+  assert.deepEqual(said(`reg [3:0] m [0:15]; ${reg} begin q <= a; m[a] <= a; end`), ['2 m and no reset: x']); assert.deepEqual(said(`reg [3:0] m [0:1]; integer i; ${reg} begin q <= a; for (i = 0; i < 2; i = i + 1) if (rst) m[i] <= 0; else if (a == i) m[i] <= a; end`), []);
+  const many = net(`${Array.from({ length: 500 }, (_, i) => `reg z${i}; ${reg} z${i} <= z${i} ^ en;`).join('\n')} ${reg} q <= a;`), w = many.warnings; assert.equal(w.length, 1); assert.match(w[0].message, /^z0, z1, z2, z3 and 496 more have no initial value and nothing ever gives them a known one: x for good/); assert.equal(many.uninitialised.length, 500);
+  assert.deepEqual(compileVerilogToNetlist('module t(input clk, a, output reg q); always @(posedge clk) q <= q ^ a; endmodule').warnings, [], '4-state shows the x itself');
+  // Against 4-state runs: a register called x for good is x in every lane at every cycle, and one still x at the end is named or reads one that is.
+  let good = 0, waits = 0, quiet = 0; for (let seed = 1; seed <= 60; seed++) {
+    let h = seed * 7919; const pick = n => { h = Math.imul(h ^ h >>> 13, 0x5bd1e995) + 12345 | 0; return (h >>> 8) % n; }, N = 8, reads = [], text = [];
+    for (let i = 0; i < N; i++) { const k = pick(N), v = [`a`, `r${k} + a`, `r${i} ^ r${k}`, `r${k} & a`, `en ? r${k} : r${i}`][pick(5)], form = pick(4); reads.push([...v.matchAll(/r(\d)/g)].map(m => +m[1])); text.push(`  always @(posedge clk) ${form === 0 ? `if (rst) r${i} <= ${pick(16)}; else ` : form === 1 ? 'if (en) ' : ''}r${i} <= ${v};`); if (form === 1) reads[i].push(i); }
+    const src = `module t(input clk, rst, en, input [3:0] a, output [3:0] y);\n  // @stim rst pulse 2\n  // @stim en const 0\n  reg [3:0] ${Array.from({ length: N }, (_, i) => `r${i}`).join(', ')};\n${text.join('\n')}\n  assign y = r0;\nendmodule`, two = compileVerilogToNetlist(src, undefined, { states: 2 }), named = new Set(two.uninitialised), four = runOnCpu(sim(src, 4), { lanes: 32, seed }, 40);
+    const stuck = new Set(two.program({ states: 4 }) && two.warnings.filter(q => /for good/.test(q.message)).flatMap(q => (/ more have/.test(q.message) ? [] : q.message.split(/ ha(?:s|ve) no/)[0].split(', '))));
+    for (let more = true, reach = new Set(named); ; ) { more = false; for (let i = 0; i < N; i++) if (!reach.has(`r${i}`) && reads[i].some(k => reach.has(`r${k}`))) { reach.add(`r${i}`); more = true; } if (more) continue; for (let i = 0; i < N; i++) { const p = `r${i}`, x = t => four.text(p, 5, t).includes('x'); if (stuck.has(p)) { good++; for (let t = 0; t < 40; t++) assert.ok(x(t), `seed ${seed}: ${p} is not x at ${t}\n${src}`); } else if (named.has(p)) waits++; else if (!reach.has(p)) { quiet++; assert.ok(!x(39), `seed ${seed}: ${p} is still x and was not named\n${src}`); } } break; }
+  } assert.ok(good > 30 && waits > 30 && quiet > 30, `${good} ${waits} ${quiet}`);
+});
+test('an assertion that is z is unknown too, and a wide one is named as not checked', () => {
+  const src = 'module t(input clk, input a, input [1:0] b, output assert_z, output [1:0] assert_w);\n assign assert_z = a ? 1\'b1 : 1\'bz, assert_w = b;\nendmodule', s = sim(src, 4), r = runOnCpu(s, { lanes: 64, seed: 2, traceGroups: 2 }, 20); assert.equal(r.channels.length, 1); const [z] = r.channels, first = new Map(); for (let l = 0; l < 64; l++) for (let t = 0; t < 20 && !first.has(l); t++) if (r.text('assert_z', l, t) === 'z') first.set(l, t);
+  assert.ok(first.size > 32); assert.deepEqual(z.lanes(), []); assert.deepEqual(z.unknown(), [...first.keys()]); assert.deepEqual([...z.firstUnknown()], [...first]);
+  for (const states of [2, 4]) { const w = compileVerilogToNetlist(src, undefined, { states }).quickWarnings; assert.deepEqual(w.map(q => q.message), ['assert_w is not checked: an assertion must be 1 bit wide, and this is 2 bits']); assert.equal(w[0].line, 1); }
+});
+test('a fault campaign whose masks the GPU cannot bind is sent to the CPU', async () => {
+  const s = sim('module t(input clk, input a, output y); wire [16999:0] w = {17000{a}}; assign y = ^w; endmodule', 2, { faults: true }), device = { limits: { maxStorageBufferBindingSize: 2 ** 27 }, lost: new Promise(() => {}) }; s.pipelines.set(device, Promise.resolve({}));
+  await assert.rejects(runFaults(s, {}, 4, (...a) => runOnGpu(...a, device)), e => e instanceof RangeError && /^the masks buffer needs \d+ MB, more than this GPU binds; use the CPU backend/.test(e.message) && !/fewer/.test(e.message));
+});
 test('the ground state the annealer looks for is the true one', () => {
   const s = source('ising.v'), J = n => BigInt(`0x${new RegExp(`\\b${n} = 36'h([0-9a-f]+)`).exec(s)[1]}`), jr = J('JR'), jd = J('JD'), N = 6, S = 64, one = (v, i) => Number(v >> BigInt(i) & 1n), row = Array.from({ length: N }, (_, r) => Array.from({ length: S }, (_, p) => { let n = 0; for (let q = 0; q < N; q++) n += 1 ^ (p >> q & 1) ^ (p >> (q + 1) % N & 1) ^ one(jr, r * N + q); return n; })), pop = v => v.toString(2).replace(/0/g, '').length; let M = null;
   for (let r = 0; r < N; r++) { const d = Number(jd >> BigInt(r * N) & 63n), T = row[r].map((n, p) => Array.from({ length: S }, (_, q) => n + N - pop(p ^ q ^ d))); M = M ? M.map(a => T[0].map((_, q) => { let b = 0; for (let k = 0; k < S; k++) b = Math.max(b, a[k] + T[k][q]); return b; })) : T; }
@@ -108,4 +136,13 @@ test('a VCD file reads back as it was written', () => {
 test('the command line', () => {
   const go = (...a) => spawnSync(process.execPath, [`${ROOT}/src/ologic.mjs`, ...a], { encoding: 'utf8' }), f = `${ROOT}/viewer/presets/fifo.v`; assert.match(go('run', f, '--lanes', '64').stdout, /ok {3}assert_order/); assert.match(go('wgsl', f).stdout, /@compute @workgroup_size\(64\)/); const bad = go('run', 'none.v'); assert.equal(bad.status, 1); assert.match(bad.stderr, /none\.v/); for (const n of ['3', '5', '2.5']) { const r = go('run', f, '--states', n); assert.equal(r.status, 1); assert.match(r.stderr, /--states must be 2 or 4/); }
   const dir = mkdtempSync(join(tmpdir(), 'ologic-')), early = join(dir, 'early.v'); writeFileSync(early, readFileSync(`${ROOT}/viewer/presets/uart.v`, 'utf8').replace('assert_echo = rst || ', 'assert_echo = ')); const odd = go('run', early, '--cycles', '9'); rmSync(dir, { recursive: true }); assert.equal(odd.status, 3); assert.match(odd.stdout, /\?{4} assert_echo: x or z, so unknown, in 32 lanes, first lane 0 at cycle 0/); assert.doesNotMatch(odd.stdout, /^ok/m); const a = go('run', `${ROOT}/examples/sel2rtl/annealer.v`, '--param', 'N=6', '--cycles', '10'); assert.equal(a.status, 0, a.stderr);
+});
+test('the command line writes memories, and any lane of a fault campaign', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ologic-')), f = join(dir, 'm.v'), big = join(dir, 'big.v'), out = join(dir, 'o.vcd'), go = (...a) => spawnSync(process.execPath, [`${ROOT}/src/ologic.mjs`, ...a], { encoding: 'utf8', maxBuffer: 2 ** 26 }); try {
+    const src = 'module t(input clk, input [2:0] a, output reg [2:0] q);\n reg [1:0] m [3:7];\n always @(posedge clk) begin q <= a; m[a] <= a; end\nendmodule'; writeFileSync(f, src); assert.equal(go('run', f, '--vcd', out, '--lane', '9').status, 0);
+    const v = readVcd(readFileSync(out, 'utf8')), r = runOnCpu(sim(src, 4), { lanes: 32, seed: 1 }, 64); assert.deepEqual(v.signals.map(q => q.path).filter(p => /^t\.m/.test(p)), [3, 4, 5, 6, 7].map(i => `t.m[${i}]`)); for (const w of words(r.signals)) if (!w.clock) { const q = v.signals.find(n => n.path === `t.${w.path}`); for (let t = 0; t < 64; t++) assert.equal(valueAt(q, t * 10), r.text(w, 9, t), w.path); }
+    const n = sim(src, 4, { faults: true }).program.sites.length * 2, last = laneOfFault(n - 1), over = go('faults', f, '--vcd', out, '--lane', String(last + 1)); assert.equal(over.status, 1); assert.equal(over.stderr.trim().split('\n').at(-1), `--lane must be a whole number from 0 to ${last}, the lane of this design's last fault`); assert.equal(go('faults', f, '--vcd', out, '--lane', String(last)).status, 0);
+    assert.match(go('run', f, '--lane', '65536').stderr, /from 0 to 65535/);
+    writeFileSync(big, 'module t(input clk, input a, output y); wire [32999:0] w = {33000{a}}; assign y = w[32990]; endmodule'); const lane = laneOfFault(2 * (2 + 32990) + 1), deep = go('faults', big, '--states', '2', '--cycles', '1', '--vcd', out, '--lane', String(lane)); assert.ok(lane > 65535); assert.equal(deep.status, 0, deep.stderr); assert.match(deep.stdout, /in 2 runs/); const w = readVcd(readFileSync(out, 'utf8')), at = p => valueAt(w.signals.find(q => q.path === p), 0); assert.deepEqual([at('t.a'), at('t.y')], ['0', '1'], 'the output is stuck at 1 in that lane');
+  } finally { rmSync(dir, { recursive: true }); }
 });

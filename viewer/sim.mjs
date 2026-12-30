@@ -34,7 +34,7 @@ function configure(sim, batch, cycles) {
   const u = { count, base, groups, lanes: asked, seed: (batch.seed ?? 1) >>> 0, t0: 0, cycles, lane: batch.lane ?? 0, tracebase, tracecount, data: table.length };
   const size = { state: p.states.length * count, trace: cycles * k.probes.length * tracecount, stats: cycles * k.stats.length * 2, flags: k.flagWords * count };
   for (const [n, w] of Object.entries(size)) if (w > 2 ** 28) throw new RangeError(`the ${n} buffer needs ${Math.round(w / 262144)} MB, more than the 1024 MB a run may use; use fewer cycles or lanes`);
-  return { u, size, stim, get masks() { return faultMasks(p.sites.length, base, p.sites.length ? count : 0, batch.faults); }, wordFaults: (group, set) => wordFaults(p.sites.length, group, batch.faults, set), faults };    // the CPU sets a word's 31 faults as it comes to it
+  return { u, size, stim, maskWords: Math.max(1, faults ? p.sites.length * 2 * count : 0), get masks() { return faultMasks(p.sites.length, base, p.sites.length ? count : 0, batch.faults); }, wordFaults: (group, set) => wordFaults(p.sites.length, group, batch.faults, set), faults };    // the CPU sets a word's 31 faults as it comes to it
 }
 
 export function runOnCpu(sim, batch, cycles) {
@@ -56,9 +56,10 @@ export async function pipelineFor(sim, device) {
   return sim.pipelines.get(device);
 }
 export async function runOnGpu(sim, batch, cycles, device) {
-  const { pipeline, layout, ms: compileMs } = await pipelineFor(sim, device), c = configure(sim, batch, cycles), faultWords = c.masks, made = [], t = performance.now();
+  const { pipeline, layout, ms: compileMs } = await pipelineFor(sim, device), c = configure(sim, batch, cycles), made = [], t = performance.now();
   const buffer = (words, usage, from) => { const b = device.createBuffer({ size: Math.max(4, words) * 4, usage, mappedAtCreation: !!from }); if (from) { new Uint32Array(b.getMappedRange()).set(from); b.unmap(); } made.push(b); return b; }, S = 0x80, SRC = 4, DST = 8;
-  for (const [n, w] of Object.entries({ ...c.size, masks: faultWords.length, stim: c.stim.length })) if (w * 4 > device.limits.maxStorageBufferBindingSize) throw new RangeError(`the ${n} buffer needs ${Math.round(w / 262144)} MB, more than this GPU binds; use fewer cycles or lanes`);
+  for (const [n, w] of Object.entries({ ...c.size, masks: c.maskWords, stim: c.stim.length })) if (w * 4 > device.limits.maxStorageBufferBindingSize) throw new RangeError(`the ${n} buffer needs ${Math.round(w / 262144)} MB, more than this GPU binds; ${c.faults && ['masks', 'flags', 'state'].includes(n) ? 'use the CPU backend, as its size comes from the design and its faults' : 'use fewer cycles or lanes, or the CPU backend'}`);
+  const faultWords = c.masks;
   try {
     // A dispatch that runs too long is killed, so time is cut into steps; state carries over in its buffer.
     const work = sim.program.gates * c.u.count, step = Math.max(1, Math.min(cycles, Math.floor((batch.budget ?? 4e9) / Math.max(1, work)))), steps = Math.ceil(cycles / step), align = Math.max(256, device.limits.minUniformBufferOffsetAlignment), ub = new Uint32Array(steps * align / 4);
