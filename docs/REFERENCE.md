@@ -13,7 +13,7 @@ These are refused, with the line number: a second clock, a clock made by logic o
 
 - An expression with an unsized number is worked out at the width it is assigned to when that is narrower. Only `x` bits can differ.
 - An index wider than 32 bits is used whole, so it reads `x` past the end of the vector. Icarus uses its low 32 bits.
-- `always @*` in Icarus waits for an event. ologic models the usual cases. It can differ for latches whose enable comes through a wire or from a register with an asynchronous reset, for blocks that read their own variable before writing it, and for blocks that read nothing (ologic warns about these).
+- `always @*` in Icarus waits for an event. ologic models the usual cases. It can differ for latches whose enable comes through a wire or from a register with an asynchronous reset, and for blocks that read their own variable before writing it, since the order of those events is Icarus's own. ologic warns about each of these and names the line.
 
 ## Stimulus
 
@@ -41,11 +41,13 @@ Random bits are a hash of the seed, lane, cycle and bit, so any lane can be repl
 
 ## Assertions and faults
 
-A 1-bit signal named `assert_…` fails in a lane when it is 0. In 4-state, `x` does not fail it.
+A 1-bit signal named `assert_…` fails in a lane when it is 0. In 4-state, one that is `x` or `z` is reported apart as unknown, with its lanes and first cycle. It has neither passed nor failed. Before reset most registers are `x`, so start the expression with `rst ||` to leave reset out.
+
+`ologic run` exits with 2 when an assertion fails, and with 3 when none fails but one is unknown.
 
 A fault campaign holds one signal bit at 0 or 1 in each lane, with the same stimulus in every lane. Each 32-bit word holds 31 faults and one fault-free lane to compare with. A fault is detected when a top-level output differs from the fault-free lane and both values are known. One run holds up to 63,488 faults.
 
-Fault coverage, divergence and ensemble statistics watch the top-level outputs, up to 512 bits of them.
+Fault coverage, divergence and ensemble statistics watch every top-level output.
 
 ## The page
 

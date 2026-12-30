@@ -2,7 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { compileVerilogToNetlist, compileSimulator, emitWGSLSimulator, runOnCpu, runParallelSimulation, faultReport, faultOfLane, laneOfFault } from '../viewer/sim.mjs';
 import { readVcd, writeVcd, valueAt } from '../viewer/vcd.mjs';
 import { LEAF } from '../viewer/gates.mjs';
@@ -41,6 +43,30 @@ test('statistics and assertions count what the lanes hold', () => {
   const r = runOnCpu(sim(source('fifo.v')), { lanes: 100, seed: 4, traceGroups: 4 }, 30); for (const t of [0, 9, 29]) { const { ones } = r.statistic('count', t), want = [0, 0, 0, 0]; for (let l = 0; l < 100; l++) r.bits('count', l, t).forEach((b, i) => { want[i] += b; }); assert.deepEqual(ones, want); } for (const c of r.channels) assert.deepEqual(c.lanes(), []);
   const bad = runOnCpu(sim('module t(input clk, input [2:0] a, output assert_small); assign assert_small = a != 7; endmodule'), { lanes: 64, seed: 9, traceGroups: 2 }, 20), first = bad.firstEvents(); for (let l = 0; l < 64; l++) { let when; for (let t = 0; t < 20 && when === undefined; t++) if (bad.text('assert_small', l, t) === '0') when = t; assert.equal(first.get(l), when); assert.equal(bad.channels[0].lanes().includes(l), when !== undefined); }
 });
+test('an assertion that is x is unknown, neither passed nor failed', () => {
+  const src = 'module t(input clk, input [2:0] a, input [1:0] b, output reg assert_a, output assert_b, output assert_c);\n initial assert_a = 1; assign assert_b = a != 7, assert_c = 1;\n always @(posedge clk) assert_a <= a == 6 ? 1\'bx : b != 3 || a > 1;\nendmodule', T = 40, r = runOnCpu(sim(src, 4), { lanes: 96, seed: 2, traceGroups: 3 }, T), [a, b, c] = r.channels; let odd = 0, both = 0;
+  for (let l = 0; l < 96; l++) for (const [q, name] of [[a, 'assert_a'], [b, 'assert_b']]) {
+    let bad = null, x = null; for (let t = 0; t < T; t++) { const v = r.text(name, l, t); if (v === '0') bad ??= t; else if (v !== '1') x ??= t; }
+    assert.equal(q.lanes().includes(l), bad !== null); assert.equal(q.first().get(l) ?? null, bad); assert.equal(q.unknown().includes(l), bad === null && x !== null); assert.equal(q.firstUnknown().get(l) ?? null, x); if (x !== null) odd++; if (x !== null && bad !== null) both++;
+  }
+  assert.ok(odd > 5 && both > 0 && odd > both); assert.deepEqual([c.lanes(), c.unknown()], [[], []]);
+});
+test('statistics cover every output, however wide', () => {
+  const s = sim('module t(input clk, input [299:0] a, b, input [7:0] c, output [299:0] p, q, output [7:0] r); assign p = a, q = ~b, r = c; endmodule'), run = runOnCpu(s, { lanes: 40, seed: 3, traceGroups: 2 }, 3); assert.deepEqual(run.watch.map(w => w.path), ['p', 'q', 'r']);
+  for (const w of run.watch) { const want = new Array(w.w).fill(0); for (let l = 0; l < 40; l++) run.bits(w.path, l, 2).forEach((v, i) => { want[i] += v; }); assert.deepEqual(run.statistic(w.path, 2).ones, want); }
+});
+test('a run too large to hold is refused with the buffer it needs', () => { const s = sim('module t(input clk, input [7:0] a, output [59999:0] y); assign y = {7500{a}}; endmodule'); assert.throws(() => runOnCpu(s, { lanes: 32, trace: false }, 20000), e => e instanceof RangeError && /stats buffer needs 9155 MB/.test(e.message)); });
+test('2-state names each signal that 4-state can make x or z', () => {
+  const head = 'module t(input clk, input [3:0] a, b, input [7:0] v, output [3:0] y, output reg [3:0] q);\n', names = body => compileVerilogToNetlist(`${head}${body}\nendmodule`, undefined, { states: 2 }).unknown;
+  assert.deepEqual(names(' assign y = v[a[2:0]]; always @(posedge clk) q <= a / (b | 1);'), []); assert.deepEqual(names(' assign y = v[a]; always @(posedge clk) q <= a;'), ['y']); assert.deepEqual(names(' assign y = a; always @(posedge clk) q <= a / b;'), ['q']);
+  assert.deepEqual(names(' wire [3:0] n; assign y = a & n; always @(posedge clk) q <= y;'), ['y', 'q', 'n']); assert.deepEqual(names(" assign y = a[0] ? b : 4'bz; always @(posedge clk) q <= a;"), ['y']); assert.deepEqual(names(' assign y = a; assign y = b; always @(posedge clk) q <= a;'), ['y']);
+  const w = compileVerilogToNetlist(`${head} assign y = v[a]; always @(posedge clk) q <= a;\nendmodule`, undefined, { states: 2 }).warnings; assert.deepEqual(w.map(q => q.line), [1]); assert.match(w[0].message, /^y can be x or z in 4-state/);
+  // Against runs: in 4-state with every register started at 0, whatever becomes x or z was named.
+  let seen = 0, named = 0; for (let seed = 0; seed < 60; seed++) {
+    const net = compileVerilogToNetlist(design(seed), undefined, { states: 2 }), set = new Set(net.unknown), p = net.program({ states: 4 }); for (const s of p.states) if (!s.given) s.init = 0; const r = runOnCpu(compileSimulator(net, { states: 4 }), { lanes: 64, seed, traceGroups: 2 }, 24); named += set.size;
+    for (const s of r.signals) if (!s.clock) { let x = false; for (let l = 0; l < 64 && !x; l += 3) for (let t = 0; t < 24 && !x; t++) x = /[xz]/.test(r.text(s, l, t)); if (x) { seen++; assert.ok(set.has(s.path), `seed ${seed}: ${s.path} is x and was not named`); } }
+  } assert.ok(seen > 300 && named < seen * 1.4, `${named} named, ${seen} seen`);
+});
 test('the ground state the annealer looks for is the true one', () => {
   const s = source('ising.v'), J = n => BigInt(`0x${new RegExp(`\\b${n} = 36'h([0-9a-f]+)`).exec(s)[1]}`), jr = J('JR'), jd = J('JD'), N = 6, S = 64, one = (v, i) => Number(v >> BigInt(i) & 1n), row = Array.from({ length: N }, (_, r) => Array.from({ length: S }, (_, p) => { let n = 0; for (let q = 0; q < N; q++) n += 1 ^ (p >> q & 1) ^ (p >> (q + 1) % N & 1) ^ one(jr, r * N + q); return n; })), pop = v => v.toString(2).replace(/0/g, '').length; let M = null;
   for (let r = 0; r < N; r++) { const d = Number(jd >> BigInt(r * N) & 63n), T = row[r].map((n, p) => Array.from({ length: S }, (_, q) => n + N - pop(p ^ q ^ d))); M = M ? M.map(a => T[0].map((_, q) => { let b = 0; for (let k = 0; k < S; k++) b = Math.max(b, a[k] + T[k][q]); return b; })) : T; }
@@ -62,5 +88,6 @@ test('a VCD file reads back as it was written', () => {
   assert.throws(() => readVcd('hello'), /VCD line 1/); assert.throws(() => readVcd('$scope module t $end $var wire 1 ! a $end'), /ends before/);
 });
 test('the command line', () => {
-  const go = (...a) => spawnSync(process.execPath, [`${ROOT}/src/ologic.mjs`, ...a], { encoding: 'utf8' }), f = `${ROOT}/viewer/presets/fifo.v`; assert.match(go('run', f, '--lanes', '64').stdout, /ok {3}assert_order/); assert.match(go('wgsl', f).stdout, /@compute @workgroup_size\(64\)/); const bad = go('run', 'none.v'); assert.equal(bad.status, 1); assert.match(bad.stderr, /none\.v/); const a = go('run', `${ROOT}/examples/sel2rtl/annealer.v`, '--param', 'N=6', '--cycles', '10'); assert.equal(a.status, 0, a.stderr);
+  const go = (...a) => spawnSync(process.execPath, [`${ROOT}/src/ologic.mjs`, ...a], { encoding: 'utf8' }), f = `${ROOT}/viewer/presets/fifo.v`; assert.match(go('run', f, '--lanes', '64').stdout, /ok {3}assert_order/); assert.match(go('wgsl', f).stdout, /@compute @workgroup_size\(64\)/); const bad = go('run', 'none.v'); assert.equal(bad.status, 1); assert.match(bad.stderr, /none\.v/); for (const n of ['3', '5', '2.5']) { const r = go('run', f, '--states', n); assert.equal(r.status, 1); assert.match(r.stderr, /--states must be 2 or 4/); }
+  const dir = mkdtempSync(join(tmpdir(), 'ologic-')), early = join(dir, 'early.v'); writeFileSync(early, readFileSync(`${ROOT}/viewer/presets/uart.v`, 'utf8').replace('assert_echo = rst || ', 'assert_echo = ')); const odd = go('run', early, '--cycles', '9'); rmSync(dir, { recursive: true }); assert.equal(odd.status, 3); assert.match(odd.stdout, /\?{4} assert_echo: x or z, so unknown, in 32 lanes, first lane 0 at cycle 0/); assert.doesNotMatch(odd.stdout, /^ok/m); const a = go('run', `${ROOT}/examples/sel2rtl/annealer.v`, '--param', 'N=6', '--cycles', '10'); assert.equal(a.status, 0, a.stderr);
 });
