@@ -65,6 +65,10 @@ These are single runs. The operating system caches built shaders, so a build tim
 - `always @*` blocks that depend on the order of events can differ from Icarus in a few cases, listed in the reference.
 - VCD files were not opened in GTKWave.
 
+## Further reading
+
+[The stackification of silicon](docs/STACKIFICATION.md): a name for chips growing upwards, and what it means for this simulator.
+
 ## Specification (`owl/`)
 
 This repository is specified first in [OWL](https://github.com/tjamescouch/owl). A `[partial: …]` note there marks what falls short:
