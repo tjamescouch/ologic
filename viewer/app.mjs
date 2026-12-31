@@ -99,7 +99,7 @@ function render() {
   $('viewing').textContent = file ? `viewing ${file.name}` : `lane #${trace.lane}${S.mode === 'fault' ? (trace.lane & 31 ? '' : ' (fault-free)') : ''}`; $('scope').setAttribute('aria-label', `Logic analyzer, ${file ? file.name : `lane ${trace.lane}`}, ${list.length} signals, ${Math.floor(view.t0)} to ${Math.ceil(view.t1)} ${unit}`);
   if (S.mode === 'ensemble' && run && !file) plot(view);
 }
-const wideMean = (path, t) => { const { ones } = run.statistic(path, t); let s = 0; ones.forEach((n, i) => { s += n * 2 ** i; }); return s / run.lanes; };
+const wideMean = (path, t) => { const { ones } = run.statistic(path, t); let s = 0n; ones.forEach((n, i) => { s += BigInt(n) << BigInt(i); }); return Number(s) / run.lanes; };
 function plot(view) { if (run.mode !== 'ensemble') return; const w = run.watch.find(q => q.path === S.curve); if (!w) return; const values = Array.from({ length: run.cycles }, (_, t) => (run.statistic(w.path, t).unknown.some(Boolean) ? null : wideMean(w.path, t))), max = w.w === 1 ? 1 : Math.max(1e-9, ...values.filter(v => v !== null)); curve($('plot'), { values, view, max, label: v => (w.w === 1 ? `${Math.round(v * 100)}%` : v >= 1e5 ? v.toExponential(1) : num(Math.round(v * 10) / 10)) }); const last = values.at(-1); $('plot').setAttribute('aria-label', `${w.w === 1 ? 'Share of lanes with' : 'Mean of'} ${w.path}; at the last cycle ${last === null ? 'unknown' : w.w === 1 ? `${(last * 100).toFixed(1)}%` : last.toFixed(2)}`); }
 
 /** The panel under the waveform: assertions always, then a curve or the fault matrix. */

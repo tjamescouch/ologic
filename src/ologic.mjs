@@ -16,7 +16,7 @@ ologic serve             the page on http://127.0.0.1:8080 (--port to change)
 
   --top NAME    --states 2|4 (4)    --cycles N (64)    --lanes N (32)    --lane N (0)    --seed N (1)
   --set INPUT="random every 4"      stimulus for one input; may be repeated
-  --param NAME=VALUE                a parameter of the top module; may be repeated`;
+  --param NAME=VALUE                a parameter of the top module, as a full integer; may be repeated`;
 const { values: o, positionals: [command, path] } = parseArgs({ allowPositionals: true, options: { top: { type: 'string' }, states: { type: 'string', default: '4' }, cycles: { type: 'string', default: '64' }, lanes: { type: 'string', default: '32' }, lane: { type: 'string', default: '0' }, seed: { type: 'string', default: '1' }, port: { type: 'string', default: '8080' }, vcd: { type: 'string' }, set: { type: 'string', multiple: true, default: [] }, param: { type: 'string', multiple: true, default: [] }, help: { type: 'boolean', short: 'h' } } });
 const die = m => { console.error(m); process.exit(1); }, whole = (k, lo, hi) => { const n = Number(o[k]); if (!Number.isInteger(n) || n < lo || n > hi) die(`--${k} must be a whole number from ${lo} to ${hi}`); return n; }, pairs = list => Object.fromEntries(list.map(s => { const i = s.indexOf('='); if (i < 1) die(`"${s}" is not NAME=VALUE`); return [s.slice(0, i), s.slice(i + 1)]; }));
 
