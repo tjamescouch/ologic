@@ -239,7 +239,7 @@ export function elaborate(source, top, options = {}) {
       if (nb && t.s.local) fail(`${t.s.name} is local to a function or task and needs "="`, line);
       if (!t.s.local) { const mode = P.modes.get(t.s) ?? nb; if (mode !== nb) refuse(`mixing = and <= on ${t.s.name}`, line, 'the order of the two writes would matter'); P.modes.set(t.s, nb); }
       const env = nb ? P.nba : P.env;
-      for (const { cond, ids } of t.places) ids.forEach((b, i) => { if (b < 0) return; const v = r.v[at + i], x = r.x[at + i]; if (!t.s.local) P.writes?.add(b); if (cond === 1) env.set(b, v, x); else { holding++; const o = env.get(b); holding--; env.set(b, g.mux(cond, v, o[0]), g.mux(cond, x, o[1])); } });
+      for (const { cond, ids } of t.places) ids.forEach((b, i) => { if (b < 0) return; const v = r.v[at + i], x = r.x[at + i]; if (!t.s.local || t.s.hold) P.writes?.add(b); if (cond === 1) env.set(b, v, x); else { holding++; const o = env.get(b); holding--; env.set(b, g.mux(cond, v, o[0]), g.mux(cond, x, o[1])); } });
       at += t.w;
     }
   };
@@ -250,7 +250,7 @@ export function elaborate(source, top, options = {}) {
       case 'null': return;
       case 'systask': if (/^\$(readmem[hb]|fopen|fscanf|random|urandom)/.test(s.name)) refuse(s.name, s.line, 'the page has no file system; write the values in an initial block'); warn(s.line, `${s.name} is ignored: ologic simulates logic, not test-bench output`); return;
       case 'block': {
-        let scope = P.scope; if (s.name) { scope = P.scope.blocks?.get(s) || null; if (!scope) { scope = new Scope(s.name, P.scope, 'block'); (P.scope.blocks ||= new Map()).set(s, scope); P.scope.syms.set(s.name, scope); for (const d of s.decls) if (d.k === 'param') addParam(d, scope); else addSignal(d, scope, P.localScope ? { local: true, reg: true } : { block: true }); } }
+        let scope = P.scope; if (s.name) { scope = P.scope.blocks?.get(s) || null; if (!scope) { scope = new Scope(s.name, P.scope, 'block'); (P.scope.blocks ||= new Map()).set(s, scope); P.scope.syms.set(s.name, scope); for (const d of s.decls) if (d.k === 'param') addParam(d, scope); else addSignal(d, scope, P.localScope ? { local: true, reg: true, hold: !!P.holdLocals } : { block: true }); } }
         const q = scope === P.scope ? P : { ...P, scope }; for (const c of s.body) exec(c, q); return;
       }
       case 'assign': { const w = widthOf(s.lhs, P.scope), t = size(s.rhs, P.scope); if (s.nb && P.kind === 'function') refuse('<= inside a function', s.line); if (s.delayed && P.kind !== 'ff') refuse('a # delay outside a clocked block', s.line); store(s.lhs, value(s.rhs, Math.max(w, t.w), t.signed, P), P, s.nb && P.kind !== 'initial', s.line); return; }
@@ -267,7 +267,7 @@ export function elaborate(source, top, options = {}) {
       case 'task': {
         const f = P.scope.find(s.name); if (!f || f.k !== 'taskdef') fail(`the task ${s.name} is not declared`, s.line); const ports = f.decls.filter(d => d.k === 'port'); if (ports.length !== s.args.length) fail(`${s.name} takes ${ports.length} arguments, not ${s.args.length}`, s.line);
         const L = locals(f, P), vals = ports.map((d, i) => d.dir === 'output' ? null : argument(s.args[i], L.get(d.name), P)); vals.forEach((r, i) => { if (r) setLocal(L.get(ports[i].name), r, P); });
-        exec(f.body, { ...P, scope: L.scope, localScope: true }); P.depth--;
+        exec(f.body, { ...P, scope: L.scope, localScope: true, holdLocals: !f.automatic }); P.depth--;
         ports.forEach((d, i) => { if (d.dir === 'input') return; const q = L.get(d.name), r = bitsOf(range(q.base, q.w), P); store(s.args[i], W.extend(r, Math.max(q.w, widthOf(s.args[i], P.scope)), q.signed), P, false, s.line); }); return;
       }
     }
@@ -301,18 +301,24 @@ export function elaborate(source, top, options = {}) {
   };
   const locals = (f, P) => {
     P.depth = (P.depth || 0) + 1; if (P.depth > 200) fail(`${f.name} calls itself without end`, f.line);
-    const scope = new Scope(f.name, f.scope, 'function'); if (f.k === 'function') addSignal({ k: 'var', name: f.name, line: f.line, signed: f.type.signed, integer: f.integer, range: f.range }, scope, { local: true });
-    for (const d of f.decls) if (d.k === 'param') addParam(d, scope); else if (scope.syms.has(d.name)) { const s = scope.syms.get(d.name); if (d.integer) s.signed = true; } else addSignal({ ...d, reg: true }, scope, { local: true, dir: null });
-    for (const s of scope.syms.values()) if (s.k === 'signal') { const u = W.unknown(1); for (let i = 0; i < s.w * cells(s); i++) P.env.set(s.base + i, u.v[0], u.x[0]); }
+    const fresh = f.automatic || !f.held, scope = fresh ? new Scope(f.name, f.scope, 'function') : f.held;
+    if (fresh) {
+      if (f.k === 'function') addSignal({ k: 'var', name: f.name, line: f.line, signed: f.type.signed, integer: f.integer, range: f.range }, scope, { local: true });
+      for (const d of f.decls) if (d.k === 'param') addParam(d, scope); else if (scope.syms.has(d.name)) { const s = scope.syms.get(d.name); if (d.integer) s.signed = true; } else addSignal({ ...d, reg: true }, scope, { local: true, dir: null, hold: !f.automatic && d.dir !== 'input' });
+      if (!f.automatic) f.held = scope;
+    }
+    for (const s of scope.syms.values()) if (s.k === 'signal' && !s.hold) { const u = W.unknown(1); for (let i = 0; i < s.w * cells(s); i++) P.env.set(s.base + i, u.v[0], u.x[0]); }
     return { scope, get: n => scope.syms.get(n) };
   };
   const argument = (e, s, P) => { const t = size(e, P.scope); return W.extend(value(e, Math.max(t.w, s.w), t.signed, P), s.w, t.signed); };
   const setLocal = (s, r, P) => r.v.forEach((v, i) => P.env.set(s.base + i, v, r.x[i]));
   const call = (f, args, X, line) => {
     const ports = f.decls.filter(d => d.k === 'port'); if (ports.some(d => d.dir !== 'input')) refuse('a function with an output', line); if (ports.length !== args.length) fail(`${f.name} takes ${ports.length} arguments, not ${args.length}`, line);
-    const outer = X.env || new Env(null, b => net(b, {})), P = { ...X, env: new Env(outer), nba: new Env(null, () => [0, 0]), modes: new Map(), kind: 'function', localScope: true, writes: null, depth: X.depth || 0 };
+    const outer = X.env || new Env(null, b => net(b, {})), P = { ...X, env: new Env(outer), nba: new Env(null, () => [0, 0]), modes: new Map(), kind: 'function', localScope: true, holdLocals: !f.automatic, writes: X.writes ?? null, depth: X.depth || 0 };
     const L = locals(f, P), vals = args.map((a, i) => argument(a, L.get(ports[i].name), X)); vals.forEach((r, i) => setLocal(L.get(ports[i].name), r, P));
-    P.scope = L.scope; exec(f.body, P); const s = L.get(f.name); if ([...P.modes.keys()].length) refuse(`the function ${f.name} writes a signal outside itself`, line); return bitsOf(range(s.base, s.w), P);
+    P.scope = L.scope; exec(f.body, P); const s = L.get(f.name); if ([...P.modes.keys()].length) refuse(`the function ${f.name} writes a signal outside itself`, line);
+    if (!f.automatic) for (const q of L.scope.syms.values()) if (q.hold) for (let i = 0; i < q.w * cells(q); i++) { const b = q.base + i; if (P.env.m.has(b)) outer.set(b, ...P.env.m.get(b)); }
+    return bitsOf(range(s.base, s.w), P);
   };
   const claim = (b, p, what, line) => { if (kind[b]) { const s = signals[owner[b]]; fail(`${s.path} is driven from two always blocks`, line); } kind[b] = p; };
   const always = (it, scope) => {
@@ -417,7 +423,8 @@ export function elaborate(source, top, options = {}) {
 
   let name = top; const used = new Set(); for (const m of modules.values()) { const visit = items => { for (const i of items) { if (i.k === 'inst') used.add(i.module); for (const q of [i.a, i.b, i.body, ...(i.items || []).map(c => c.body)]) if (q?.items) visit(q.items); } }; visit(m.items); }
   if (name && !modules.has(name)) fail(`the top module ${name} is not here`, 1); if (!name) { const free = [...modules.keys()].filter(m => !used.has(m)); name = free.at(-1) || [...modules.keys()].at(-1); if (free.length > 1) warn(modules.get(name).line, `${free.length} modules could be the top; ${name} is used`); }
-  const m = modules.get(name), { scope: rootScope, ports } = instantiate(m, '', null, null, Object.entries(options.params || {}).map(([k, v]) => ({ name: k, e: { k: 'num', w: 32, sized: false, signed: true, v: BigInt.asUintN(32, BigInt(v)), x: 0n } })), null, m.line);
+  const paramLit = v => { let n; try { n = BigInt(v); } catch { fail(`the parameter value ${v} is not an integer`, 1); } const mag = n < 0n ? -n : n; return { k: 'num', w: Math.max(32, mag.toString(2).length + 1), sized: false, signed: true, v: n, x: 0n }; };
+  const m = modules.get(name), { scope: rootScope, ports } = instantiate(m, '', null, null, Object.entries(options.params || {}).map(([k, v]) => ({ name: k, e: paramLit(v) })), null, m.line);
   for (const f of initials) f(); for (const f of work) f();
 
   // One raw driver per bit: registers and always @* outputs have theirs; nets resolve all of theirs together.
@@ -426,7 +433,7 @@ export function elaborate(source, top, options = {}) {
   const inputs = ports.filter(s => s.dir !== 'output'), inputBit = new Map(); inputs.forEach(s => { for (let i = 0; i < s.w; i++) inputBit.set(s.base + i, true); });
   const resolved = new Array(count);
   for (let b = 0; b < count; b++) {
-    const s = signals[owner[b]]; if (s.local) continue; const ds = drivers[b] || [];
+    const s = signals[owner[b]]; if (s.local && !s.hold) continue; const ds = drivers[b] || [];
     if (kind[b] >= 2 || alias[b] !== undefined) { resolved[b] = ds[0]; continue; }
     if (s.reg) { if (!init.has(b)) W.lost = true; resolved[b] = init.get(b) || (four ? [1, 1] : [0, 0]); continue; }
     if (inputBit.has(b)) { if (ds.length && s.dir === 'input') fail(`the input ${s.name} is driven inside the design`, s.line); if (s.dir === 'inout') ds.push('in'); else { resolved[b] = null; continue; } }

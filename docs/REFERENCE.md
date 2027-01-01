@@ -9,6 +9,8 @@ Synthesizable Verilog-2005 with one clock. Each cycle runs in this order: the in
 
 These are refused, with the line number: a second clock, a clock made by logic or by a register, `#` delays (a delay inside a nonblocking assignment is ignored with a warning), incomplete sensitivity lists, an asynchronous reset to a value that is not constant, `=` and `<=` mixed on one variable, `specify`, user-defined primitives, `defparam`, `real` and `$readmemh`. An `` `include `` needs its file: the command line looks next to the design, and on the page you open it with the design or after it. An error inside an included file names the file and gives the line of the `` `include ``. A combinational loop is refused with a `CombinationalLoopError` that lists the signals in it.
 
+Functions and tasks are static unless they say `automatic`. A static local keeps its value from one call to the next, and from one cycle to the next when a clocked block calls it. `--param NAME=VALUE` and the JavaScript `params` option take a full integer, not only 32 bits.
+
 ### Where it can differ from Icarus
 
 - An expression with an unsized number is worked out at the width it is assigned to when that is narrower. Only `x` bits can differ.

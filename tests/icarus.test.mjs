@@ -23,6 +23,10 @@ test('a block whose result hangs on the order of events is warned about', need, 
     for (const r of go(body, pre)) { assert.ok(!r.differs, `${body} differs`); assert.deepEqual(r.warned, [], body); }
 });
 
+test('static subroutine locals match Icarus Verilog', need, () => {
+  same(compare('module t(input clk, output reg [7:0] y);\n  task bump; output [7:0] o; integer n; begin if (n === 32\'bx) n = 0; n = n + 1; o = n; end endtask\n  initial y = 0;\n  always @(posedge clk) begin bump(y); bump(y); end\nendmodule', { states: 4, lanes: [0], cycles: 6 }), 8);
+  same(compare('module t(input clk, input [7:0] a, output reg [7:0] y);\n  function [7:0] bump; input [7:0] a; integer n; begin if (n === 32\'bx) n = 0; n = n + 1; bump = n + a; end endfunction\n  initial y = 0;\n  always @(posedge clk) y <= bump(a);\nendmodule', { states: 4, lanes: [0], cycles: 6, stimulus: { a: 'const 0' } }), 8);
+});
 test('a single wrong bit is found and named', need, () => {
   const { source } = LANGUAGE.find(d => d.name === 'state machine'), r = compare(source, { states: 4, lanes: [3], cycles: 20, simulate: (sim, batch, cycles) => { const q = runOnCpu(sim, batch, cycles); q.trace[Math.floor(q.trace.length / 2)] ^= 8; return q; } });
   assert.ok(r.differences.length > 0); assert.match(r.differences[0], /^module t, signal \S+, cycle \d+, lane 3: ologic [01xz]+, iverilog [01xz]+$/);

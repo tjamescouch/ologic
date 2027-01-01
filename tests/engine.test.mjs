@@ -18,6 +18,19 @@ test('combinational loops are refused with their signals', () => {
   refuses('module t(input a, output y);\n wire p, q;\n assign p = q & a;\n assign q = ~p;\n assign y = q;\nendmodule', 'CombinationalLoopError', 2, ['q -> p -> q']);
   assert.doesNotThrow(() => compileVerilogToNetlist('module t(input a, output [2:0] y); wire [2:0] c; assign c[0] = a; assign c[1] = ~c[0]; assign c[2] = c[1] ^ a; assign y = c; endmodule'), 'a ripple through one vector is not a loop');
 });
+test('static task and function locals keep their value from call to call', () => {
+  const task = 'module t(input clk, output reg [7:0] y);\n  task bump; output [7:0] o; integer n; begin if (n === 32\'bx) n = 0; n = n + 1; o = n; end endtask\n  initial y = 0;\n  always @(posedge clk) begin bump(y); bump(y); end\nendmodule';
+  const fn = 'module t(input clk, input [7:0] a, output reg [7:0] y);\n  function [7:0] bump; input [7:0] a; integer n; begin if (n === 32\'bx) n = 0; n = n + 1; bump = n + a; end endfunction\n  initial y = 0;\n  always @(posedge clk) y <= bump(a);\nendmodule';
+  const auto = 'module t(input clk, input [7:0] a, output reg [7:0] y);\n  function automatic [7:0] bump; input [7:0] a; integer n; begin n = n + 1; bump = n + a; end endfunction\n  initial y = 0;\n  always @(posedge clk) y <= bump(a);\nendmodule';
+  const run = (src, stim) => runOnCpu(sim(src, 4, stim), { lanes: 32, seed: 1, traceGroups: 1 }, 5);
+  const t = run(task); assert.deepEqual([1, 2, 3, 4].map(k => t.text('y', 0, k)), ['00000010', '00000100', '00000110', '00001000']);
+  const f = run(fn, { stimulus: { a: 'const 0' } }); assert.deepEqual([1, 2, 3, 4].map(k => f.text('y', 0, k)), ['00000001', '00000010', '00000011', '00000100']);
+  const a = run(auto, { stimulus: { a: 'const 0' } }); assert.equal(a.text('y', 0, 4), 'xxxxxxxx');
+});
+test('a parameter override keeps every bit of a wide integer', () => {
+  const n = compileVerilogToNetlist('module t #(parameter P = 1) (output [63:0] y); assign y = P; endmodule', undefined, { states: 2, params: { P: '4294967297' } });
+  const r = runOnCpu(compileSimulator(n, { states: 2 }), { lanes: 32, seed: 1 }, 1); assert.equal(r.text('y', 0, 0), '0000000000000000000000000000000100000000000000000000000000000001');
+});
 test('mistakes and unsupported constructs name their line', () => {
   refuses('module t(input a, output y);\n assign y = a +;\nendmodule', 'VerilogSyntaxError', 2, [';']); refuses('module t(output y);\n\n assign y = nope;\nendmodule', 'VerilogSyntaxError', 3, ['nope']);
   refuses('module t(input clk, output reg q);\n always @(posedge clk)\n  q = #5 1;\nendmodule', 'UnsupportedConstructError', 3, ['#']); refuses('module t(input clk, input d, output reg q);\n reg c2;\n always @(posedge clk) c2 <= ~c2;\n always @(posedge c2) q <= d;\nendmodule', 'UnsupportedConstructError', 4, ['clock']);
